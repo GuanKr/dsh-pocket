@@ -67,7 +67,7 @@ node --check。产物 `client/client.js` 由 esbuild 打包 upstream/ + 适配�
    （`ctx.inject([...], cb)` 懒加载，如 inputTriggers/remote.workspaceFiles）不进
    静态表，宿主 0.2.0-rc.1 原生支持。
 4. **激活冒烟**：`node client\repro-activate.mjs`（桩环境直跑 bundle 的 apply()，
-   应打印 `apply() completed` + 42 effects + locale NS 清单；NS 重名/漏 inject
+   应打印 `apply() completed` + 47 effects + locale NS 清单；NS 重名/漏 inject
    一律当场炸）。比「重启后拿手机试」快得多。
 5. **重打下方「upstream/ 内的 pocket 手工补丁」清单**——sync 会整目录覆盖，丢了会静默回归。
 
