@@ -136,8 +136,8 @@ test('MutationObserver 在窗口内补装重挂载的编辑面', () => {
   const body = sg.slice(start, sg.indexOf('observer.observe', start));
   assert.ok(body.includes('if (!windowOpen) return'), '观察者必须被 windowOpen 门控，否则窗口外也会装影子');
   assert.ok(body.includes('shadow(el)'), '窗口内必须补装影子');
-  assert.ok(/observer\.observe\(document\.documentElement, \{[^}]*childList: true[^}]*subtree: true[^}]*\}\)/.test(sg),
-    '必须观察 documentElement 的 childList+subtree——重挂载发生在 body 深处');
+  assert.ok(/observer\.observe\(document\.documentElement, \{[^}]*childList: true[^}]*subtree: true[^}]*attributes: true[^}]*\}\)/.test(sg),
+    '必须观察 documentElement 的 childList+subtree+attributes——重挂载发生在 body 深处，面板退场靠属性');
   assert.ok(sg.includes('attributeFilter: [PANEL_EXIT_ATTR]'),
     '还必须观察面板退场标记属性——2026-11-03 上游新增的第二个开窗触发（退出插件面板回会话）');
 });

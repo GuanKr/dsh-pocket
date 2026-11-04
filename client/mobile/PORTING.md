@@ -34,11 +34,6 @@ node $env:DSH_HOME\dsh-pocket\sync-dsh-web-mobile.mjs v2.4.0   # 或指定 tag
 维护中的工作副本是 `D:/dsh work/dsh-pocket-fix`——脚本跑完后要把 pure 的新 `upstream/`
 复制进 fix 树再重打补丁（本次同步即此流程，下述 2026-11-03 基线）。**
 
-```powershell
-node %USERPROFILE%\.dsh\dsh-pocket\sync-dsh-web-mobile.mjs          # 跟 origin/main
-node %USERPROFILE%\.dsh\dsh-pocket\sync-dsh-web-mobile.mjs v2.4.0   # 或指定 tag
-```
-
 脚本会：fetch → 镜像 src/client → **镜像期变换（见下）** → esbuild 重建 client.js →
 node --check。产物 `client/client.js` 由 esbuild 打包 upstream/ + 适配器 + fileGuard
 为一个 `window.__ModuleLoader__.load` 包装的 CJS bundle（react 与
