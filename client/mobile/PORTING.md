@@ -418,7 +418,7 @@ document.querySelectorAll('[data-mobile-nav]').length        // > 0
 
 **结论：0.2.1-alpha.2 上移动端层无功能性损坏**，只剩上表里几条无害/无关的死规则。
 
-### 适配器层的宿主侧配套（不在 upstream/ 内，但同一次合并引入）
+### 适配器层的宿主侧配套（不在 upstream/ 内，随适配器一起维护）
 
 - `lib/delete-session.mjs` + `lib/index.js` 挂 `/api/mobile-nav.session.delete`（移植
   上游 v3.0.3 宿主侧 delete-session）：上游 session-menu 的删除按钮 fetch 此端点，
@@ -434,6 +434,15 @@ document.querySelectorAll('[data-mobile-nav]').length        // > 0
   corner 规则在当前宿主不命中；若未来宿主把 corner 移回 wrapper 末子节点且上游
   重锚出 `(0,5,x)` 的 `display:flex`，需同步提权本规则。每次 sync 后用
   `git grep -n 'headerCorner' upstream/styles/` 对账。
+- `mobile-apply.tsx` POCKET_EXTRA_CSS：宿主 0.2.2 顶栏遮挡治理（2026-11-04 真机
+  反馈：侧边栏开关点不到、对话/轨迹重叠、右侧子智能体 chip 被裁）。0.2.2 给
+  `titleCluster` 加了 `mask-image`，而插件的 toggle（absolute left:8）与谱系 chip
+  （absolute right:8）都在该簇的 `headerActions` 槽内、落点在簇盒之外；mask 会裁掉
+  簇外子代（overflow 的包含块例外不适用于 mask）→ 移动档把 mask 归零。另页签按钮
+  新增左右 -10px 外边距，与手机档 16px gap 叠加后实体盒重叠 4px → 只归零横向
+  margin，保留 top:-10px 的纵向对齐。防回归：`test/mobile-header-host.test.js`；
+  真机媒体条件下复验（390×844 / pointer:coarse）顶栏按钮命中、页签间距与 chip
+  完整显示。
 
 ### 本 fork 的后端功能补丁（非移动端移植）：Quick Tunnel
 

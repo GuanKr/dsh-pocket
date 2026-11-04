@@ -6933,6 +6933,26 @@ Your DSH sessions, models and plugin config are untouched. This cannot be undone
     right: 44px !important;
   }
 
+  /* ---------- 宿主 0.2.2 顶栏遮挡治理（2026-11-04 真机反馈） ----------
+     0.2.2 给会话头 titleCluster 加了 mask-image（右缘渐隐）。本插件的
+     抽屉开关（absolute left:8）与子智能体谱系 chip（absolute right:8）都渲染在
+     该簇内部的 headerActions 槽里、落点却在簇盒之外：mask 会把簇外子代整块
+     裁掉（overflow 对绝对定位后代的例外不适用于 mask），真机表现为开关看不见
+     也点不到、谱系 chip 只剩左半截。去掉这层 mask 即可恢复；标题自身的截断/
+     省略由 _crumbs/_crumbCurrent 收口，不依赖渐隐。 */
+  body[data-dsh-pocket-layout="mobile"] [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]) [class*="_titleCluster"] {
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+  }
+  /* 宿主 0.2.2 的页签按钮带左右 -10px 外边距；本插件把 tablist gap 收到 16px
+     后，两个按钮的实体盒重叠 4px（实测 对话 6..32、轨迹 28..54），点轨迹会先
+     命中对话。只归零横向外边距，保留 top:-10px 的纵向对齐；16px 间距契约不变。 */
+  body[data-dsh-pocket-layout="mobile"] [data-mobile-nav="frame"] [data-phase] header [role="tablist"] > button[role="tab"],
+  body[data-dsh-pocket-layout="mobile"] [data-mobile-nav="frame"] [data-phase] header [role="tablist"] > button[class*="_tab"]:not([class*="_tabs"]) {
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+  }
+
   /* ---------- 移动端独立字号（2026-10-18 用户要求：手机调字号不影响桌面） ----------
      宿主把「字号大小」写在 body 的 --dsh-content-font-size 上，delta / secondary /
      markdown 字号 token 等派生值全部由它 calc。这里只在「手机布局 + 用户选了独立

@@ -121,7 +121,7 @@ cp "$DSH_HOME/profiles/web/pnpm-lock.yaml" "$DSH_HOME/profiles/web/pnpm-lock.yam
 ## 四、测试
 
 ```sh
-npm test          # 368 个用例（364 pass / 4 skip）
+npm test          # 371 个用例（367 pass / 4 skip）
 ```
 
 - `test/tunnel-args.test.js` 有 3 条在 Windows 上 **skip**（依赖 POSIX shebang 的隧道参数
@@ -234,14 +234,14 @@ git commit -m "chore(sync): 同步 origin/main 至 <短 sha>（<上游版本>）
 | `.gitignore` / `package.json` / `package-lock.json` | 配置与版本 |
 | `.releaserc.cjs` | **已删除**（f9e2008）—— sync 时不要让它回来 |
 | `AGENTS.md` / `LOCAL-DEV.md` / `client/mobile/PORTING.md` | 本仓文档 |
-| `test/composer-keyboard.test.js` / `test/mobile-nav.test.js` / `test/public-settings.test.js` | 本仓测试 |
+| `test/composer-keyboard.test.js` / `test/mobile-nav.test.js` / `test/public-settings.test.js` / `test/mobile-drawer-host.test.js` / `test/mobile-header-host.test.js` | 本仓测试 |
 | `lib/tunnel.mjs` / `lib/settings.mjs` / `lib/service.mjs` / `lib/index.js` / `lib/web-rpc.js` / `bin/dsh-pocket.mjs` | **本地功能补丁**：Quick Tunnel（见下节） |
 | `client/index.jsx` / `client/pocket-locales.js` / `client/client.js` | 设置页 Quick Tunnel 模式切换 + 重建产物 |
 
 **足迹里已有生产代码**（2026-10-25 起，Quick Tunnel 恢复）。冲突面比过去大：sync 时要特别
 检查 `lib/service.mjs`、`lib/settings.mjs`、`client/index.jsx`，解完冲突必须跑全量测试。
 
-### 本地功能补丁：Quick Tunnel（当前 3.0.9-local.4）
+### 本地功能补丁：Quick Tunnel（当前 3.0.9-local.5）
 
 origin/main 在 `8828e14`（v3.0.0）删除了随机域名 Quick Tunnel，只保留用户自配的固定域名。
 本 fork 恢复它，因为 Quick Tunnel **不需要 Cloudflare 账号/域名**，是「没有 CF 账号」场景
