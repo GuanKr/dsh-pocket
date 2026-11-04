@@ -155,9 +155,9 @@ export const LAYOUT_CSS = `/* ---------- mobile-only layout (narrow viewport AND
      as the frame's FIRST child. The mobile layer appends its own full-screen
      backdrop at z1250 that owns dimming and tap-to-close, so the host mask is
      only a second opaque layer here. Hiding it also keeps it out of the
-     hit-test: on 0.2.2 the mask's z1300 override made it cover the real
-     sidebar column (z71), which read as "tapping the sidebar shows nothing,
-     and closing retracts a black layer first". */
+     hit-test: the old mobile rule gave the mask z1300 while the host's real
+     sidebar column sits at z71, so the mask covered the drawer — "tapping the
+     sidebar shows nothing, closing retracts a black layer first". */
   html [data-mobile-nav="frame"] > [data-sidebar-mask] {
     display: none !important;
   }

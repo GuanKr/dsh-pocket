@@ -46,7 +46,7 @@ test('抽屉规则锚 sidebarCol，不锚 frame 首位；宿主 mask 不参与�
   );
   for (const [name, src] of [['layout', layout], ['misc', misc]]) {
     assert.ok(
-      !src.includes('[data-mobile-nav="frame"] > :first-child'),
+      !/\[data-mobile-nav="frame"\]\s*>\s*:first-child/.test(src),
       `${name}.css.ts 不得再按 frame 首位取抽屉（0.2.2 首位是 mask）`,
     );
   }
@@ -70,11 +70,18 @@ test('手势与关闭逻辑取 sidebarCol，不取 firstElementChild', () => {
     /\[data-mobile-nav="frame"\]\s*>\s*\[class\*="sidebarCol"\],/.test(apply),
     'mobile-apply 的刘海 padding 选择器必须同步换锚',
   );
+  assert.ok(
+    !apply.includes('[data-mobile-nav="frame"] > :first-child'),
+    'mobile-apply 不得再按 frame 首位取抽屉',
+  );
 });
 
 test('打包产物含 0.2.2 兼容标记（先跑 node client/build.mjs）', () => {
   assert.ok(bundle.includes('[data-sidebar-mask]'), '产物必须含宿主 mask 的隐藏规则');
-  assert.ok(bundle.includes('[class*="sidebarCol"]'), '产物必须含 sidebarCol 锚点规则');
+  assert.ok(
+    bundle.includes('[data-mobile-nav="frame"] > [class*="sidebarCol"]'),
+    '产物必须含抽屉的 sidebarCol 锚点规则（旧产物不含这条完整选择器）',
+  );
   assert.ok(
     bundle.includes('grid-template-columns: 0 minmax(0, 1fr) 0 !important'),
     '产物必须含修正后的三轨模板',
