@@ -136,8 +136,10 @@ test('MutationObserver 在窗口内补装重挂载的编辑面', () => {
   const body = sg.slice(start, sg.indexOf('observer.observe', start));
   assert.ok(body.includes('if (!windowOpen) return'), '观察者必须被 windowOpen 门控，否则窗口外也会装影子');
   assert.ok(body.includes('shadow(el)'), '窗口内必须补装影子');
-  assert.ok(/observer\.observe\(document\.documentElement, \{ childList: true, subtree: true \}\)/.test(sg),
+  assert.ok(/observer\.observe\(document\.documentElement, \{[^}]*childList: true[^}]*subtree: true[^}]*\}\)/.test(sg),
     '必须观察 documentElement 的 childList+subtree——重挂载发生在 body 深处');
+  assert.ok(sg.includes('attributeFilter: [PANEL_EXIT_ATTR]'),
+    '还必须观察面板退场标记属性——2026-11-03 上游新增的第二个开窗触发（退出插件面板回会话）');
 });
 
 test('影子 marker 与 composer-keyboard-guard 共用同一个常量', () => {
@@ -173,7 +175,7 @@ test('restore() 必须先归零计时器再查 DOM（窗开状态不得滞后于
 test('注册与解绑严格对称（含订阅与 observer）', () => {
   const add = (sg.match(/document\.addEventListener\(/g) || []).length;
   const rem = (sg.match(/document\.removeEventListener\(/g) || []).length;
-  assert.equal(add, 2, `应注册 2 个 document 监听器，实际 ${add}`);
+  assert.equal(add, 3, `应注册 3 个 document 监听器（面板退场事件 + pointerdown + focusin），实际 ${add}`);
   assert.equal(rem, add, `addEventListener ${add} 个但 removeEventListener ${rem} 个——解绑遗漏会让守卫叠加`);
   const dispose = sg.slice(sg.indexOf('return () => {', sg.indexOf('observer.observe')));
   for (const must of ['unsubscribe()', 'observer.disconnect()', 'restore()']) {
