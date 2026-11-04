@@ -242,8 +242,8 @@ const POCKET_EXTRA_CSS = `/* pocket 控件/门控样式：刻意不加媒体查�
     /* 抽屉：绝对定位子元素（containing block = frame 的 padding box），上一条的
        frame padding 挪不动它（padding 不影响绝对定位后代的偏移基准），需要自带
        padding-left 把内容让出左侧刘海；抽屉宽 ≤92vw，右侧到不了屏幕右缘，不需要。 */
-    [data-mobile-nav="frame"] > :first-child,
-    div[class*="_frame"]:has(> div[class*="_centerCol"]) > :first-child {
+    [data-mobile-nav="frame"] > [class*="sidebarCol"],
+    div[class*="_frame"]:has(> div[class*="_centerCol"]) > [class*="sidebarCol"] {
       padding-left: env(safe-area-inset-left, 0px) !important;
     }
     /* b) FAB（上游 base.css.ts left:10px）：max() 保证无刘海时仍是 10px。 */

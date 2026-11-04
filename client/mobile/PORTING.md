@@ -78,7 +78,7 @@ node --check。产物 `client/client.js` 由 esbuild 打包 upstream/ + 适配�
 整目录冲掉。按序号逐个施加，施加完用 `git diff client/mobile/upstream` 复核。
 
 **2026-11-03 对账基线：上游 main @2cf9061（v3.2.2 之后、#254/#257/#258 合入）。**
-14 条补丁全部重打完成（3 条已被上游吸收，见下）。本轮上游要点：
+15 条补丁全部重打完成（3 条已被上游吸收，见下；#15 是宿主 0.2.2 兼容，2026-11-04）。本轮上游要点：
 - 新效果 ×5：composer-clearance（#245 横屏键盘挤压输入框）、question-fullscreen
   （提问卡手动全屏回答）、image-lightbox-zoom（灯箱双指缩放只缩图片）、
   drawer-quick-settings（抽屉一键设置齿轮）+ tablet-quick-settings（平板档单独武装）；
@@ -104,7 +104,7 @@ node --check。产物 `client/client.js` 由 esbuild 打包 upstream/ + 适配�
 - #8③ preview-full-toggle 的 hover 包裹 —— 上游 compat.css 已自带。
 - #12 reasoning-defaults 退避 —— 该文件上游 v3.2.0 已退休（旧记录，本轮再次确认无需打）。
 
-**14 条补丁 → 重打落点（2026-11-03 实录）**：
+**15 条补丁 → 重打落点（2026-11-03 实录 + 2026-11-04 宿主 0.2.2 兼容）**：
 - #1 `effects/overlay-backdrop-fab.ts` — frame-null 分支清理 timer/backdrop/FAB（原样重打）。
 - #2 `effects/session-menu.ts` — ①capture contextmenu + captureRow 共用；②removedMenu
   清 anchor。上游本轮把 onDocumentClick 重构为内联箭头函数，补丁改挂在同构的 captureRow 上。
@@ -133,6 +133,18 @@ node --check。产物 `client/client.js` 由 esbuild 打包 upstream/ + 适配�
   heroActiveEl 缓存 + dispose 清空；④`effects/aionui-compat.ts` colCache 两列缓存 +
   dispose 清空。
 - #14 `effects/session-menu.ts` — body 观察者 chat-flow 整批早退（与 #2 同文件，一并打）。
+- #15 宿主 0.2.2 抽屉 DOM 兼容（2026-11-04）—— 0.2.2 在 frame 首位插入
+  `drawerMask[data-sidebar-mask]`，centerCol 改为显式 `grid-area:1/2`：
+  ①`styles/layout.css.ts` grid 模板改 `0 minmax(0,1fr) 0`，并显式把
+  `> [class*="centerCol"]` 钉到 2/1（否则旧代际自动落位会进 0px 抽屉轨）；
+  ②同文件抽屉规则由 `> :first-child` 全改 `> [class*="sidebarCol"]`，补
+  `visibility:visible`（0.2.2 关闭态用 visibility 隐藏），并 `display:none`
+  宿主 mask；③`styles/misc.css.ts` 四处 `> :first-child` 同步换锚；
+  ④`effects/sidebar-swipe.ts` 的 findDrawer 与 `effects/drawer-close.ts` 的
+  drawerRoot 改 `:scope > [class*="sidebarCol"]`（旧写法拿到的是 mask，手势
+  与点遮罩关闭都作用在 mask 上）；⑤`mobile-apply.tsx` 刘海 padding 选择器
+  同步换锚。防回归：`test/mobile-drawer-host.test.js`；真机媒体条件下复验
+  （390×844 / pointer:coarse）主页面、抽屉开合、滑动手势与点遮罩关闭。
 
 **历史对账基线：v3.2.0 (473a78b)（已被 2026-11-03 的 main @2cf9061 取代，见上一节）。**
 当时相对 v3.1.0 的 14 条补丁：#12

@@ -119,7 +119,13 @@ export const LAYOUT_CSS = `/* ---------- mobile-only layout (narrow viewport AND
     box-sizing: border-box !important;
     position: relative !important;
     height: var(--dsha-mobile-visible-vh, 100%) !important;
-    grid-template-columns: minmax(0, 1fr) 0 0 !important;
+    /* Host 0.2.2 pins centerCol to grid-area 1/2 and rightbarCol to 1/3
+       (explicit placement, no longer auto-flow). In drawer mode the host also
+       writes inline cols "0px minmax(...) ...", so track 1 is the empty
+       drawer track and the center must occupy track 2. The pre-0.2.2 form
+       (minmax(0,1fr) 0 0) put 390px in track 1 and 0px in track 2, which
+       collapsed the center to zero width — the owner's blank mobile page. */
+    grid-template-columns: 0 minmax(0, 1fr) 0 !important;
     padding-top: env(safe-area-inset-top, 0px) !important;
     /* Bottom safe area, symmetric with the top inset above. It MUST stay in
        this rule: box-sizing: border-box is the pair that makes the padding eat
@@ -136,7 +142,27 @@ export const LAYOUT_CSS = `/* ---------- mobile-only layout (narrow viewport AND
     padding-bottom: env(safe-area-inset-bottom, 0px) !important;
   }
 
-  /* The sidebar column (first grid child) becomes a left drawer. The drawer
+  /* Pin the center to track 2 across host generations: pre-0.2.2 hosts
+     auto-place centerCol in track 1, 0.2.2+ ships grid-area:1/2. With the
+     template above, an auto-placed center on an older host would land in the
+     0px drawer track, so the placement is made explicit here. */
+  html [data-mobile-nav="frame"] > [class*="centerCol"] {
+    grid-column: 2 !important;
+    grid-row: 1 !important;
+  }
+
+  /* Host 0.2.2 mounts its own drawer backdrop (drawerMask, data-sidebar-mask)
+     as the frame's FIRST child. The mobile layer appends its own full-screen
+     backdrop at z1250 that owns dimming and tap-to-close, so the host mask is
+     only a second opaque layer here. Hiding it also keeps it out of the
+     hit-test: on 0.2.2 the mask's z1300 override made it cover the real
+     sidebar column (z71), which read as "tapping the sidebar shows nothing,
+     and closing retracts a black layer first". */
+  html [data-mobile-nav="frame"] > [data-sidebar-mask] {
+    display: none !important;
+  }
+
+  /* The sidebar column becomes a left drawer. The drawer
      hugs the sidebar content exactly (the wide sidebar carries an inline
      width, ~280px): a fixed 92vw box would leave a white strip where the
      container background shows beside the content.
@@ -147,18 +173,32 @@ export const LAYOUT_CSS = `/* ---------- mobile-only layout (narrow viewport AND
      visible along the left edge of the main UI. No box-shadow at all: the
      dimmed backdrop already separates drawer from content. */
   /* These legacy column rules stay armed on every host generation: the phone
-     owner prefers this drawer over the official overlay one (2026-09-13). The
-     host's own drawer ships NO full-screen backdrop, so the conversation beside
-     it stays hit-testable - the rejection reason.
-     Layering contract: this column is 1300 and the backdrop 1250 (base.css),
-     both deliberately above the host's native sidebarCol at 1100. The earlier
-     value of 40 sat BELOW that 1100: because this same rule also forces
-     position/inset/width on the element, the column kept a correct-looking box
-     while neither painting nor hit-testing, which is the "all black, click
-     anywhere closes" root cause. The backdrop we append carries the dimming. */
-  [data-mobile-nav="frame"] > :first-child {
+     owner prefers this drawer over the official overlay one (2026-09-13). Until
+     0.2.2 the host's own drawer shipped NO full-screen backdrop, so the
+     conversation beside it stayed hit-testable - the rejection reason. 0.2.2
+     added drawerMask, but ours is kept for the gesture layer and the stable
+     z contract; the host mask is hidden above.
+     Layering contract: this column is 1300 and the backdrop 1250 (base.css).
+     On 0.2.2 the host's native sidebarCol is z71 (not 1100), so both sit well
+     above it. The earlier value of 40 sat BELOW the old host's 1100: because
+     this same rule also forces position/inset/width on the element, the column
+     kept a correct-looking box while neither painting nor hit-testing, which is
+     the "all black, click anywhere closes" root cause. The backdrop we append
+     carries the dimming.
+     Anchor: the class substring, NOT ":first-child" — 0.2.2 prepends
+     drawerMask, so first-child now resolves to the mask rather than the
+     sidebar column (the mask got the drawer styles and the real drawer stayed
+     underneath it). sidebarCol is already the anchor used by
+     drawer-session-log / drawer-quick-settings, so it is the stable seam. */
+  [data-mobile-nav="frame"] > [class*="sidebarCol"] {
     position: absolute !important;
     inset: 0 auto 0 0 !important;
+    /* 0.2.2 hides the closed column with visibility:hidden (its own drawer
+       keeps the subtree inert, so this does not restore focusability). Our
+       closed state is the -110% transform below; forcing visibility keeps the
+       open/close slide visible instead of popping the drawer in at the state
+       flip, which is also what the swipe follow needs mid-stroke. */
+    visibility: visible !important;
     /* !important is load-bearing: the host ships
        [data-dsh-frame] [data-pane="sidebar"] { width: min(88vw, 320px) !important }
        under (max-width: 768px), which at 390px resolves to a flat 320px and
@@ -257,10 +297,10 @@ export const LAYOUT_CSS = `/* ---------- mobile-only layout (narrow viewport AND
      until: 上游提供不透明的面板填充接缝，或不再把 --dsw-specific-sidebar-fill 置空——届时本块删除
      test: tests/wallpaper-surface-fill.test.ts
   */
-  body[data-dsh-bg] [data-mobile-nav="frame"] > :first-child {
+  body[data-dsh-bg] [data-mobile-nav="frame"] > [class*="sidebarCol"] {
     background: var(--dsw-static-neutral-bluish-50, #f9fafb);
   }
-  body[data-ds-dark-theme][data-dsh-bg] [data-mobile-nav="frame"] > :first-child {
+  body[data-ds-dark-theme][data-dsh-bg] [data-mobile-nav="frame"] > [class*="sidebarCol"] {
     background: var(--dsw-static-neutral-bluish-900, #1b1b1c);
   }
 
@@ -279,7 +319,7 @@ export const LAYOUT_CSS = `/* ---------- mobile-only layout (narrow viewport AND
      a min(88vw, 280px) column translated -110% of its own width, i.e. -308px
      at 390px. The gesture layer never depended on this rule - it writes an
      inline transform !important - so only the CSS-driven click paths regressed. */
-  [data-mobile-nav="frame"][data-sidebar-collapsed] > :first-child {
+  [data-mobile-nav="frame"][data-sidebar-collapsed] > [class*="sidebarCol"] {
     width: min(88vw, 280px) !important;
     transform: translateX(-110%) !important;
   }
@@ -293,7 +333,7 @@ export const LAYOUT_CSS = `/* ---------- mobile-only layout (narrow viewport AND
      overflow:hidden drawer to scrollLeft=102, and every static child (plus the
      fixed overlay) shifts 102px off-screen. With transform:none the overlay is
      viewport-anchored: it dims the full screen and the sheet sits at left:8. */
-  [data-mobile-nav="frame"]:not([data-sidebar-collapsed]) > :first-child {
+  [data-mobile-nav="frame"]:not([data-sidebar-collapsed]) > [class*="sidebarCol"] {
     transform: none !important;
   }
 
@@ -412,7 +452,7 @@ export const LAYOUT_CSS = `/* ---------- mobile-only layout (narrow viewport AND
      (audit S2 2026-08-27 — the old reduce block only covered the settings
      sheet and its mask). Same idiom as the animation:none blocks below. */
   @media (prefers-reduced-motion: reduce) {
-    [data-mobile-nav="frame"] > :first-child {
+    [data-mobile-nav="frame"] > [class*="sidebarCol"] {
       transition: none !important;
     }
   }
