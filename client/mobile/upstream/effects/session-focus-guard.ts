@@ -191,6 +191,10 @@ export function installSessionFocusGuard(ctx: ClientContext): void {
 
     markerObserver.observe(document.documentElement, {
       attributes: true,
+      // 2026-11-05 local fix: the marker lives on the frame (a descendant of
+      // documentElement). Without subtree this backstop never fires; the
+      // synchronous dsh-mobile-panel-exit event remains the primary path.
+      subtree: true,
       attributeFilter: [PANEL_EXIT_ATTR],
     })
     document.addEventListener(PANEL_EXIT_EVENT, onPanelExit)

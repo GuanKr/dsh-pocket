@@ -37,6 +37,7 @@ test('session-focus-guard: resident observer watches only the panel-exit attribu
   const start = src.indexOf('markerObserver.observe(');
   const block = src.slice(start, src.indexOf('})', start));
   assert.doesNotMatch(block, /childList/);
+  assert.match(block, /subtree: true/);
   assert.match(block, /attributeFilter: \[PANEL_EXIT_ATTR\]/);
 });
 
@@ -73,9 +74,16 @@ test('layout.css: zero live Mbwy4a_ selectors (comment mentions only)', () => {
 
 test('layout.css: every question-card rule is scoped by data-question-key', () => {
   const css = upstream('styles/layout.css.ts');
-  // 28 条重锚后的规则每条都带作用域；锚定计数防回归。
-  const scoped = css.match(/\[data-question-key\] \[class\*=/g) ?? [];
-  assert.ok(scoped.length >= 28, `expected >=28 scoped rules, got ${scoped.length}`);
+  // 28 条后代规则 + 2 条根节点自身规则（data-question-key 与 _frame 同一元素，
+  // 必须用复合选择器，见 2026-11-05 审查修复）；锚定计数防回归。
+  const scoped = css.match(/\[data-question-key\]\s*\[class\*=/g) ?? [];
+  assert.ok(scoped.length >= 30, `expected >=30 scoped rules, got ${scoped.length}`);
+  assert.match(css, /\[data-mobile-nav="frame"\] \[data-question-key\]\[class\*="_frame"\]/,
+    'QuestionComposer 根节点自身同时带 data-question-key 与 _frame：必须是复合选择器，不能是后代选择器');
+  assert.match(css, /\[data-mobile-nav-question-full\] \[data-question-key\]\[class\*="_frame"\]/,
+    '全屏带的根节点规则同样要复合锚定');
+  assert.ok(!/\[data-question-key\] \[class\*="_frame"\]/.test(css),
+    '根节点规则不得退化成后代选择器（后代选择器不命中自身）');
 });
 
 test('layout.css: question-card-single-scroll patch block present', () => {

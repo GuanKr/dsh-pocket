@@ -155,6 +155,8 @@ test('MutationObserver 窗口内补装重挂载的编辑面，常驻观察器只
   assert.ok(observeStart > 0, 'markerObserver 必须挂到 documentElement');
   const observeBlock = sg.slice(observeStart, sg.indexOf('})', observeStart));
   assert.ok(!observeBlock.includes('childList'), 'markerObserver 的 observe 配置不得含 childList');
+  assert.ok(observeBlock.includes('subtree: true'),
+    '常驻 attributes 观察器必须带 subtree: true——退场标记在 frame 后代上，只看 documentElement 自身永远不会触发兜底');
   assert.ok(/attributeFilter: \[PANEL_EXIT_ATTR\]/.test(observeBlock),
     '常驻观察器必须只观察面板退场标记属性（2026-11-03 上游新增的第二个开窗触发）');
 });

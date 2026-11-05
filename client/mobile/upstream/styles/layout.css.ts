@@ -3766,7 +3766,7 @@ export const LAYOUT_CSS = `/* ---------- mobile-only layout (narrow viewport AND
      "Mbwy4a_headerActions" 的前缀子串（pitfalls §哈希子串：前缀重叠片段用 :not
      防误伤），少了这个 :not 就会把动作行的 padding 一起改成 10px 8px 0 12px。 */
   @media (max-width: 767px) and (pointer: coarse) {
-    [data-mobile-nav="frame"] [data-question-key] [class*="_frame"] {
+    [data-mobile-nav="frame"] [data-question-key][class*="_frame"] {
       padding-left: var(--dsh-composer-side-clearance, 16px) !important;
       padding-right: var(--dsh-composer-side-clearance, 16px) !important;
     }
@@ -3941,7 +3941,7 @@ export const LAYOUT_CSS = `/* ---------- mobile-only layout (narrow viewport AND
   [data-mobile-nav="frame"][data-mobile-nav-question-full] [data-mobile-nav="question-expand"] .dsh-web-mobile-question-collapse {
     display: block;
   }
-  [data-mobile-nav="frame"][data-mobile-nav-question-full] [data-question-key] [class*="_frame"] {
+  [data-mobile-nav="frame"][data-mobile-nav-question-full] [data-question-key][class*="_frame"] {
     --dsha-mobile-question-band: calc(
       var(--dsha-mobile-visible-vh) - var(--mobile-nav-header-h) - var(--dsha-mobile-question-reserve, 0px)
     );

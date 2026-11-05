@@ -78,7 +78,7 @@ node --check。产物 `client/client.js` 由 esbuild 打包 upstream/ + 适配�
 整目录冲掉。按序号逐个施加，施加完用 `git diff client/mobile/upstream` 复核。
 
 **2026-11-03 对账基线：上游 main @2cf9061（v3.2.2 之后、#254/#257/#258 合入）。**
-15 条补丁全部重打完成（3 条已被上游吸收，见下；#15 是宿主 0.2.2 兼容，2026-11-04）。本轮上游要点：
+15 条补丁全部重打完成（3 条已被上游吸收，见下；#15 是宿主 0.2.2 兼容，2026-11-04）。2026-11-05 同步 origin 3.0.10 后又补 #16（该批审查修复，见文末）。本轮上游要点：
 - 新效果 ×5：composer-clearance（#245 横屏键盘挤压输入框）、question-fullscreen
   （提问卡手动全屏回答）、image-lightbox-zoom（灯箱双指缩放只缩图片）、
   drawer-quick-settings（抽屉一键设置齿轮）+ tablet-quick-settings（平板档单独武装）；
@@ -97,8 +97,9 @@ node --check。产物 `client/client.js` 由 esbuild 打包 upstream/ + 适配�
 `styles/layout.css.ts`（28 条 `Mbwy4a_*` 死锚改 `[data-question-key]` 后缀锚 +
 `question-card-single-scroll` @patch）随 origin 合入。本地 #15 宿主 0.2.2 抽屉补丁与上游
 改动不在同一区段，15 条补丁仍全部在册；本地 composer-keyboard 契约测试已同步为「观察器
-窗口化」的新形状（常驻 attributes-only + 窗口内 childList）。`npm test` = 389 项
-（385 pass / 4 skip）。
+窗口化」的新形状（常驻 attributes-only + 窗口内 childList）。审查另发现并修复两处上游
+3.0.10 问题（question-frame 根节点复合锚、panel-exit 观察器补 subtree），登记为 #16；
+`npm test` = 389 项（385 pass / 4 skip）。
 
 **哈希重锚（pocket 侧对宿主 0.2.1-rc.5 的额外对账）**：上游新效果里仍有 4 个精确哈希
 选择器锚在 rc.2 的 class map（`Mbwy4a_*`），rc.5 已换代为 `wnLwla_*`（后缀名不变）。
@@ -114,7 +115,7 @@ node --check。产物 `client/client.js` 由 esbuild 打包 upstream/ + 适配�
 - #8③ preview-full-toggle 的 hover 包裹 —— 上游 compat.css 已自带。
 - #12 reasoning-defaults 退避 —— 该文件上游 v3.2.0 已退休（旧记录，本轮再次确认无需打）。
 
-**15 条补丁 → 重打落点（2026-11-03 实录 + 2026-11-04 宿主 0.2.2 兼容）**：
+**15 条补丁 → 重打落点（2026-11-03 实录 + 2026-11-04 宿主 0.2.2 兼容；#16 见文末 2026-11-05 审查修复）**：
 - #1 `effects/overlay-backdrop-fab.ts` — frame-null 分支清理 timer/backdrop/FAB（原样重打）。
 - #2 `effects/session-menu.ts` — ①capture contextmenu + captureRow 共用；②removedMenu
   清 anchor。上游本轮把 onDocumentClick 重构为内联箭头函数，补丁改挂在同构的 captureRow 上。
@@ -155,6 +156,19 @@ node --check。产物 `client/client.js` 由 esbuild 打包 upstream/ + 适配�
   与点遮罩关闭都作用在 mask 上）；⑤`mobile-apply.tsx` 刘海 padding 选择器
   同步换锚。防回归：`test/mobile-drawer-host.test.js`；真机媒体条件下复验
   （390×844 / pointer:coarse）主页面、抽屉开合、滑动手势与点遮罩关闭。
+- #16 2026-11-05 同步 3.0.10 审查修复（origin 3.0.10 上游代码自带，非 sync 覆盖产物）——
+  ①`styles/layout.css.ts` 两条 `_frame` 规则由后代锚
+  `[data-mobile-nav="frame"] [data-question-key] [class*="_frame"]` 改为复合锚
+  `[data-mobile-nav="frame"] [data-question-key][class*="_frame"]`：宿主
+  0.2.2-rc.1 的 QuestionComposer 根节点**同一个元素**同时带 `data-question-key` 与
+  `class="Mbwy4a_frame"`（宿主 `dsh-client-ui-user-questions/lib/client.js:1041-1044`），
+  后代选择器不命中自身，`--dsha-mobile-question-band` 永不写入、展开按钮只换图标；
+  两条都要改（手机档 padding + 全屏带变量）。
+  ②`effects/session-focus-guard.ts` 常驻 `markerObserver` 补 `subtree: true`：
+  `data-mobile-panel-exit` 设在 frame 后代上，只观察 documentElement 自身会让
+  「属性兜底开窗」永不触发（同步事件 `dsh-mobile-panel-exit` 主路径仍在）。
+  防回归：`test/upstream-v323-port.test.js`（复合锚 + 计数）与
+  `test/composer-keyboard.test.js`（observer 配置）。
 
 **历史对账基线：v3.2.0 (473a78b)（已被 2026-11-03 的 main @2cf9061 取代，见上一节）。**
 当时相对 v3.1.0 的 14 条补丁：#12
