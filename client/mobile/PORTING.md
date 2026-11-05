@@ -99,7 +99,8 @@ node --check。产物 `client/client.js` 由 esbuild 打包 upstream/ + 适配�
 改动不在同一区段，15 条补丁仍全部在册；本地 composer-keyboard 契约测试已同步为「观察器
 窗口化」的新形状（常驻 attributes-only + 窗口内 childList）。审查另发现并修复两处上游
 3.0.10 问题（question-frame 根节点复合锚、panel-exit 观察器补 subtree），登记为 #16；
-`npm test` = 389 项（385 pass / 4 skip）。
+审查还加固了构建期注释剥离（字符串/url 感知扫描器 + 夹具/bundle 直测）并把 `scripts/`
+纳入 npm 包。`npm test` = 391 项（387 pass / 4 skip）。
 
 **哈希重锚（pocket 侧对宿主 0.2.1-rc.5 的额外对账）**：上游新效果里仍有 4 个精确哈希
 选择器锚在 rc.2 的 class map（`Mbwy4a_*`），rc.5 已换代为 `wnLwla_*`（后缀名不变）。

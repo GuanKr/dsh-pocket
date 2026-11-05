@@ -101,6 +101,8 @@ cp "$DSH_HOME/profiles/web/pnpm-lock.yaml" "$DSH_HOME/profiles/web/pnpm-lock.yam
 只改 `lib/**` 不需要。
 
 > 若确实需要重建以跟上上游，请先确认 esbuild 版本与上游一致，否则 diff 无意义。
+> 本仓实际出包用 package-lock 钉住的 esbuild 0.25.12；重建请用 `npm run build:client` 并与提交产物对比。
+> 不同工具链可能产生 `__toESM(..., 1)` 级别的少量字符差异，不要据此误判漏代码。
 
 ---
 
@@ -109,9 +111,9 @@ cp "$DSH_HOME/profiles/web/pnpm-lock.yaml" "$DSH_HOME/profiles/web/pnpm-lock.yam
 该目录是 dsh-web-mobile 插件 `src/client` 的**镜像**，sync 脚本会整目录覆盖。仓库规矩是
 「零手改」—— pocket 特有逻辑住在 `client/mobile/mobile-apply.tsx` 与 pocket 自有文件里。
 
-本仓目前对它**零足迹**（与上游逐字节一致），这是有意为之：下次 sync 不会产生任何冲突。
-往里面加东西前先问能不能放到适配器层；确实必须落在镜像内部（例如只有内部作用域的选择器
-才生效），登记进 `client/mobile/PORTING.md` 的补丁清单。
+除 `client/mobile/PORTING.md` 补丁台账登记在册的宿主兼容补丁外，本仓对它**零手改**。
+新增改动前先问能不能放到适配器层；确实必须落在镜像内部（例如只有内部作用域的选择器
+才生效），登记进补丁清单，否则下次 sync 会整段覆盖。
 
 **新增的注释同理**：写在上游文件里的说明会在下一次 sync 被整段抹掉，却先制造一次冲突。
 知识写进 `PORTING.md`，那里不会被覆盖。
@@ -121,7 +123,7 @@ cp "$DSH_HOME/profiles/web/pnpm-lock.yaml" "$DSH_HOME/profiles/web/pnpm-lock.yam
 ## 四、测试
 
 ```sh
-npm test          # 389 个用例（385 pass / 4 skip）
+npm test          # 391 个用例（387 pass / 4 skip）
 ```
 
 - `test/tunnel-args.test.js` 有 3 条在 Windows 上 **skip**（依赖 POSIX shebang 的隧道参数
