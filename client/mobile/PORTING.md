@@ -90,6 +90,16 @@ node --check。产物 `client/client.js` 由 esbuild 打包 upstream/ + 适配�
 - 键盘视口外壳满高（a5b867e）：frame 高度改 `--dsha-mobile-visible-vh`，拒绝文档级 scroll。
 - inject 名单不变（仍是 5 服务），repro-activate 冒烟需给 window 桩补 `scrollBy`/`scrollX`。
 
+**2026-11-05 同步 origin 3.0.10（吸收上游 v3.2.3 / #260）**：镜像新增
+`platform/visible-band.ts`；`question-fullscreen.ts`（seat/card 缓存 + visible-band 重测 +
+整卡滚动）、`session-focus-guard.ts`（常驻 observer 只盯 panel-exit 属性、childList 观察
+窗口化）、`viewport-meta.ts`（可见带停稳两帧后发布并派发 `dsh-mobile-visible-band`）、
+`styles/layout.css.ts`（28 条 `Mbwy4a_*` 死锚改 `[data-question-key]` 后缀锚 +
+`question-card-single-scroll` @patch）随 origin 合入。本地 #15 宿主 0.2.2 抽屉补丁与上游
+改动不在同一区段，15 条补丁仍全部在册；本地 composer-keyboard 契约测试已同步为「观察器
+窗口化」的新形状（常驻 attributes-only + 窗口内 childList）。`npm test` = 389 项
+（385 pass / 4 skip）。
+
 **哈希重锚（pocket 侧对宿主 0.2.1-rc.5 的额外对账）**：上游新效果里仍有 4 个精确哈希
 选择器锚在 rc.2 的 class map（`Mbwy4a_*`），rc.5 已换代为 `wnLwla_*`（后缀名不变）。
 `effects/question-fullscreen.ts` 的四个 SELECTOR 常量已改后缀锚（`[class*="_headerActions"]`

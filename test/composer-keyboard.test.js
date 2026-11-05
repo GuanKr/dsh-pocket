@@ -127,19 +127,36 @@ test('点编辑面即早关窗（真点按不受守卫影响）', () => {
     'pointerdown 必须以捕获阶段注册——否则赶不上浏览器随后的原生 focus');
 });
 
-test('MutationObserver 在窗口内补装重挂载的编辑面', () => {
+test('MutationObserver 窗口内补装重挂载的编辑面，常驻观察器只盯面板退场', () => {
   // 会话切换会重挂 InputBar（编辑面由 Session 拥有），宿主 focus 跑在 commit 的
   // 同步布局阶段、早于 observer 微任务，所以补装是必需而非优化（上游 2026-09-29
   // headless 实测：focusin 落在 t=314ms 而当时 marker 仍为 false）。
-  const start = sg.indexOf('new MutationObserver');
-  assert.ok(start > 0, '必须有 MutationObserver');
-  const body = sg.slice(start, sg.indexOf('observer.observe', start));
-  assert.ok(body.includes('if (!windowOpen) return'), '观察者必须被 windowOpen 门控，否则窗口外也会装影子');
-  assert.ok(body.includes('shadow(el)'), '窗口内必须补装影子');
-  assert.ok(/observer\.observe\(document\.documentElement, \{[^}]*childList: true[^}]*subtree: true[^}]*attributes: true[^}]*\}\)/.test(sg),
-    '必须观察 documentElement 的 childList+subtree+attributes——重挂载发生在 body 深处，面板退场靠属性');
-  assert.ok(sg.includes('attributeFilter: [PANEL_EXIT_ATTR]'),
-    '还必须观察面板退场标记属性——2026-11-03 上游新增的第二个开窗触发（退出插件面板回会话）');
+  // 2026-11-03 上游把观察拆成两个：childList+subtree 只在 800ms 窗口内挂
+  // （流式输出的每次 DOM 变动不再触发全树 querySelector）；常驻那个只盯
+  // 面板退场属性。这里两半都要钉住，防止退化回全树常驻。
+  const inputStart = sg.indexOf('const inputObserver');
+  assert.ok(inputStart > 0, '必须有窗口内补装的 inputObserver');
+  const inputBody = sg.slice(inputStart, sg.indexOf('const arm =', inputStart));
+  assert.ok(inputBody.includes('if (!windowOpen) return'), 'inputObserver 必须被 windowOpen 门控，否则窗口外也会装影子');
+  assert.ok(inputBody.includes('shadow(el)'), '窗口内必须补装影子');
+  assert.ok(sg.includes('inputObserver.observe(document.documentElement, { childList: true, subtree: true })'),
+    '重挂载发生在 body 深处：窗口内必须观察 documentElement 的 childList+subtree');
+  assert.ok(sg.indexOf('inputObserver.observe') > sg.indexOf('const arm ='),
+    'inputObserver 只能在 arm() 里挂上——窗口关闭时必须断开，不能常驻');
+
+  const markerStart = sg.indexOf('const markerObserver');
+  assert.ok(markerStart > 0, '必须有常驻的 markerObserver');
+  const markerBody = sg.slice(markerStart, sg.indexOf('const onPointerDown', markerStart));
+  assert.ok(!markerBody.includes('childList'), '常驻观察器不得监听 childList——流式输出会把它变成全树热点');
+  assert.ok(markerBody.includes('hasPanelExitMarker()'), '常驻观察器只负责识别面板退场标记');
+  assert.ok(markerBody.includes('arm()'), '面板退场标记到达时必须开窗');
+
+  const observeStart = sg.indexOf('markerObserver.observe');
+  assert.ok(observeStart > 0, 'markerObserver 必须挂到 documentElement');
+  const observeBlock = sg.slice(observeStart, sg.indexOf('})', observeStart));
+  assert.ok(!observeBlock.includes('childList'), 'markerObserver 的 observe 配置不得含 childList');
+  assert.ok(/attributeFilter: \[PANEL_EXIT_ATTR\]/.test(observeBlock),
+    '常驻观察器必须只观察面板退场标记属性（2026-11-03 上游新增的第二个开窗触发）');
 });
 
 test('影子 marker 与 composer-keyboard-guard 共用同一个常量', () => {
@@ -177,10 +194,16 @@ test('注册与解绑严格对称（含订阅与 observer）', () => {
   const rem = (sg.match(/document\.removeEventListener\(/g) || []).length;
   assert.equal(add, 3, `应注册 3 个 document 监听器（面板退场事件 + pointerdown + focusin），实际 ${add}`);
   assert.equal(rem, add, `addEventListener ${add} 个但 removeEventListener ${rem} 个——解绑遗漏会让守卫叠加`);
-  const dispose = sg.slice(sg.indexOf('return () => {', sg.indexOf('observer.observe')));
-  for (const must of ['unsubscribe()', 'observer.disconnect()', 'restore()']) {
+  const dispose = sg.slice(sg.indexOf('return () => {', sg.indexOf('markerObserver.observe')));
+  for (const must of ['unsubscribe()', 'markerObserver.disconnect()', 'restore()']) {
     assert.ok(dispose.includes(must), `卸载路径必须调 ${must}`);
   }
+  // 窗口内的 childList 观察器不在 dispose 里直接断：restore() 负责它；
+  // 但 dispose 必调 restore()，两份观察都要有归宿，否则重装会叠 observer。
+  const restoreBody = sg.slice(sg.indexOf('const restore ='), sg.indexOf('const shadow =', sg.indexOf('const restore =')));
+  assert.ok(restoreBody.includes('inputObserver.disconnect()'),
+    'restore() 必须断开窗口内 inputObserver——否则窗口关掉后全树 childList 观察仍在跑');
+  assert.ok(dispose.includes('restore()'), 'dispose 必调 restore()，顺带收回 inputObserver');
 });
 
 test('index.tsx 必须安装该守卫（源码全对但没挂上等于没有）', () => {
