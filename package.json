@@ -41,7 +41,7 @@
   },
   "engines": {
     "node": ">=22",
-    "dsh": "^0.2.0-rc.1"
+    "dsh": "^0.2.2-rc.1"
   },
   "license": "GPL-2.0",
   "keywords": [
@@ -80,7 +80,7 @@
     "access": "public",
     "registry": "https://registry.npmjs.org/"
   },
-  "version": "3.0.10-local.1",
+  "version": "3.0.10-local.2",
   "allowScripts": {
     "esbuild@0.25.12": true
   }

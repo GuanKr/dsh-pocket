@@ -171,6 +171,29 @@ node --check。产物 `client/client.js` 由 esbuild 打包 upstream/ + 适配�
   防回归：`test/upstream-v323-port.test.js`（复合锚 + 计数）与
   `test/composer-keyboard.test.js`（observer 配置）。
 
+- #17 会话删除菜单改用宿主扩展面（2026-11-07；适配器层 pocket 文件 + 1 处 upstream 镜像补丁）——
+  上游 `effects/session-menu.ts` 的 576 行 DOM 注入（克隆 menuitem、标签签名、fiber 取 id）
+  不再被引用，文件原样留在镜像里等 sync 覆盖（未改）；删除入口改由
+  `client/mobile/session-menu-slot.tsx` 注册，纯策略（touch/displayTitle/archived 真值表）
+  在 `client/mobile/session-menu-policy.mjs`。
+  **1 处 upstream 镜像补丁（已登记，sync 后必须重打）**：`client/mobile/upstream/index.tsx`
+  删除 `installSessionMenuDelete` 的 import 与调用（连同两行注释，diff 共 5 行删除）。
+  漏打则 sync 恢复旧效果并再次注册 DOM 注入，它会与 structured 删除项并存，手机菜单
+  出现重复删除入口。旧 `effects/session-menu.ts` 仍未改未引用。
+  **最低宿主：DSH 0.2.2-rc.1**（`package.json` 的 `engines.dsh` = `^0.2.2-rc.1`；
+  `client/index.jsx` 的 inject 增补 `contextMenus`）。只保留 structured 一条路径：
+  `ctx.contextMenus.register({ target:'session', order:700 })`；宿主内置 Archive 为
+  order 600 且 `separatorBefore+afterContent`，700 落在它之后。动作
+  `danger:true, separatorBefore:true, afterContent:true`，archived 通过
+  `ctx.get('workspaces')?.list.getSnapshot().archivedSessionIds` 判定（兼容 Set/array；
+  服务缺失时按未知处理，不隐藏）。
+  缺少 `ctx.contextMenus` 时激活直接抛明确错误（提示需要 DSH >= 0.2.2-rc.1）；
+  不再做运行时能力探测，也不再回退 `sidebar.workspaces.session.menu.item` legacy slot。
+  确认框、`/api/mobile-nav.session.delete`、请求失败后的列表校验、epoch、当前会话 clear、
+  列表 refresh、当前会话删后收抽屉原样保留。防回归：`test/session-menu-slot.test.js`
+  （策略真值表 + structured-only 源码/产物契约 + legacy slot/DOM 标记缺席）。
+  真机菜单样式/顺序未在真机媒体条件下验证。
+
 **历史对账基线：v3.2.0 (473a78b)（已被 2026-11-03 的 main @2cf9061 取代，见上一节）。**
 当时相对 v3.1.0 的 14 条补丁：#12
 `effects/reasoning-defaults.ts` 随上游 v3.2.0 退休整份删除、补丁作废；#13 的
@@ -446,10 +469,10 @@ document.querySelectorAll('[data-mobile-nav]').length        // > 0
 ### 适配器层的宿主侧配套（不在 upstream/ 内，随适配器一起维护）
 
 - `lib/delete-session.mjs` + `lib/index.js` 挂 `/api/mobile-nav.session.delete`（移植
-  上游 v3.0.3 宿主侧 delete-session）：上游 session-menu 的删除按钮 fetch 此端点，
-  官方宿主没有——不挂则手机端删除永远 404。sameOrigin 放宽为「Origin 与 Host 同
-  主机名（端口忽略）或均为 loopback」（dsh-pocket 代理会改写 Host/Origin 为 loopback
-  权威后转发，宽式的直连 3080 调试也放行）。
+  上游 v3.0.3 宿主侧 delete-session）：会话删除入口（`client/mobile/session-menu-slot.tsx`，
+  已替换旧 upstream session-menu）fetch 此端点，官方宿主没有——不挂则手机端删除永远 404。
+  sameOrigin 放宽为「Origin 与 Host 同主机名（端口忽略）或均为 loopback」
+  （dsh-pocket 代理会改写 Host/Origin 为 loopback 权威后转发，宽式的直连 3080 调试也放行）。
 - `mobile-apply.tsx` POCKET_EXTRA_CSS：rc.2 右上角双入口治理。原生 corner
   （`[data-conversation-header-corner]`，dsh-client-ui-sidebar-right 注入）与插件
   files 按钮叠位；上游 v3.0.3 的两条 corner 规则锚的旧结构/旧哈希（wSkVaW_→D_tfqW_）

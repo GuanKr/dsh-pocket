@@ -10,7 +10,6 @@ import { installSelectionChromeYield } from './effects/selection-chrome.ts'
 import { installOverlayInteractions } from './effects/drawer-close.ts'
 import { installSidebarSwipe } from './effects/sidebar-swipe.ts'
 import { installSubagentChipTouch } from './effects/subagent-chip-touch.ts'
-import { installSessionMenuDelete } from './effects/session-menu.ts'
 import { installComposerKeyboardGuard } from './effects/composer-keyboard-guard.ts'
 import { installComposerKeyboardLift } from './effects/composer-keyboard-lift.ts'
 import { installComposerClearance } from './effects/composer-clearance.ts'
@@ -207,10 +206,6 @@ export function apply(ctx: ClientContext): void {
   // the conversation (the system-back route is a reconciler task; both call the
   // same action).
   installPanelRowExit(ctx, panelExit.exit)
-
-  // Session deletion, injected into each session row's ⋯ menu (beside
-  // rename / fork / archive) with a confirm dialog. Mobile-only.
-  installSessionMenuDelete(ctx)
 
   // Sidebar swipe gestures: edge swipe-in opens the drawer, content swipe-out
   // closes it (release-classified, zero inline transforms — A 档). Since

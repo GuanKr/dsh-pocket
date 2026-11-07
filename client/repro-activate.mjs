@@ -76,6 +76,8 @@ const ctx = {
   inject: (deps, cb) => { registered.push('dyn:' + deps.join(',')); try { cb(ctx) } catch (e) { console.error('[dyn-inject threw]', deps.join(','), e.message) } },
   effect: (f, label) => { reg.push(label ?? 'anon'); try { return f() } catch (e) { console.error('[effect threw]', label, e); throw e } },
   slots: { inject: () => {}, register: () => ({}) },
+  // 0.2.2-rc.1 起 session 删除菜单只认 structured ctx.contextMenus（无 legacy 回退）
+  contextMenus: { register: () => () => {} },
   connection: { rpc: { call: async () => ({ ok: true, value: {} }) } },
   get: () => undefined,
   sessions: { list: { getSnapshot: () => ({ current: 's1', byId: {} }), subscribe: () => () => {} }, selected: null },

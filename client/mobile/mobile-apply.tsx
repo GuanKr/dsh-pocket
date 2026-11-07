@@ -12,6 +12,7 @@
 // 两个 slots（会话头 toggle + 抽屉底部 footer）。
 import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
 import { apply as upstreamApply } from './upstream/index.tsx'
+import { installSessionDelete } from './session-menu-slot.tsx'
 import { startFileGuard } from './fileGuard.ts'
 import { resolveLayout, persistLayoutFromUrl } from './layout-mode.mjs'
 import { createSettlingGuard, createFreezeDetector, resolveLinkVerdict, SETTLING_STALE_MS } from './settling-watchdog.mjs'
@@ -477,6 +478,11 @@ export function mobileApply(ctx: ClientContext): void {
 
   // ---- dsh-web-mobile 上游部分（整目录同步，勿手改 upstream/）----
   upstreamApply(ctx)
+
+  // 会话删除：只走宿主 structured ctx.contextMenus（最低 DSH 0.2.2-rc.1），
+  // 无 legacy slot 回退。移除 upstream/effects/session-menu.ts 的 DOM 注入
+  // （该文件留作未引用镜像）。
+  installSessionDelete(ctx)
 
   // ---- pocket 附加层 ----
 
