@@ -4,17 +4,57 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { copyFile, link, mkdir, mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { downloadFile } from '../lib/tunnel.mjs';
+import { downloadFile, isUsableCachedCloudflared, probeCloudflaredBinary } from '../lib/tunnel.mjs';
 
 /** 假二进制内容：4MB 可预测字节（> MIN_PARALLEL_SIZE，触发分块）。 */
 function makePayload(size) {
   const buf = Buffer.allocUnsafe(size);
   for (let i = 0; i < size; i++) buf[i] = (i * 31 + 7) & 0xff;
   return buf;
+}
+
+/** 把一个真实可执行文件放到 dest（硬链接优先，失败 copy）；它的 --version 退出 0。 */
+async function installRealExecutable(dest) {
+  try {
+    await link(process.execPath, dest);
+  } catch {
+    await copyFile(process.execPath, dest);
+  }
+  return dest;
+}
+
+/** 小于 MIN_CACHED_BYTES 但真的可执行的程序（验证尺寸门槛不是空断言）。 */
+function smallExecutable() {
+  if (process.platform === 'win32') {
+    return join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe'); // 54KB，--version exit 0
+  }
+  return process.platform === 'darwin' ? '/usr/bin/true' : '/bin/true';
+}
+
+/**
+ * 隔离外部 cloudflared，避免缓存用例被 PATH / 环境变量绕过：
+ * PATH 指向空临时目录（cloudflaredOnPath 必 false），删除 DSH_POCKET_CLOUDFLARED，
+ * finally 恢复原值并清理临时目录。
+ */
+async function withIsolatedCloudflaredEnv(fn) {
+  const oldPath = process.env.PATH;
+  const oldExplicit = process.env.DSH_POCKET_CLOUDFLARED;
+  const emptyDir = await mkdtemp(join(tmpdir(), 'dshp-empty-path-'));
+  process.env.PATH = emptyDir;
+  delete process.env.DSH_POCKET_CLOUDFLARED;
+  try {
+    return await fn(emptyDir);
+  } finally {
+    if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath;
+    if (oldExplicit === undefined) delete process.env.DSH_POCKET_CLOUDFLARED;
+    else process.env.DSH_POCKET_CLOUDFLARED = oldExplicit;
+    await rm(emptyDir, { recursive: true, force: true });
+  }
 }
 
 /** 支持/不支持 Range 的服务器。 */
@@ -190,20 +230,166 @@ test('resolveCloudflared：手动放置的资产名文件也能命中缓存（is
   const arch = archMap[process.arch] ?? process.arch;
   const assetName = `cloudflared-${osName}-${arch}${osName === 'windows' ? '.exe' : ''}`;
 
-  // 只放资产名文件（不是 bin 名）→ 应命中，不触发下载
+  // 只放资产名文件（不是 bin 名）→ 应命中，不触发下载。
+  // 必须是真正可执行的二进制：缓存命中现在会 spawn --version 做功能校验。
   const binDir = path.join(home, 'dsh-pocket', 'bin');
   await fsp.mkdir(binDir, { recursive: true });
-  await fsp.writeFile(path.join(binDir, assetName), 'fake-binary');
+  await installRealExecutable(path.join(binDir, assetName));
   let downloading = false;
-  const bin = await resolveCloudflared({ home, onPhase: (p) => { if (p === 'downloading') downloading = true; } });
-  assert.equal(downloading, false, '未触发下载');
-  assert.ok(bin.includes(assetName), '命中资产名文件: ' + bin);
-  await fsp.rm(home, { recursive: true, force: true });
+  let fetched = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => { fetched++; throw new Error('缓存命中不应联网'); };
+  try {
+    const bin = await withIsolatedCloudflaredEnv(
+      () => resolveCloudflared({ home, onPhase: (p) => { if (p === 'downloading') downloading = true; } }),
+    );
+    assert.equal(downloading, false, '未触发下载');
+    assert.ok(bin.includes(assetName), '命中资产名文件: ' + bin);
+    assert.equal(fetched, 0, '缓存命中不得发起网络请求');
+  } finally {
+    globalThis.fetch = origFetch;
+    await fsp.rm(home, { recursive: true, force: true });
+  }
+});
+
+test('resolveCloudflared：真实可执行的 bin 名缓存直接命中，不联网', async () => {
+  const fsp = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { resolveCloudflared } = await import('../lib/tunnel.mjs');
+  const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'dshp-valid-cache-'));
+  const binDir = path.join(home, 'dsh-pocket', 'bin');
+  await fsp.mkdir(binDir, { recursive: true });
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const cachePath = path.join(binDir, `cloudflared${ext}`);
+  await installRealExecutable(cachePath);
+  let downloading = false;
+  let fetched = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => { fetched++; throw new Error('缓存命中不应联网'); };
+  try {
+    const bin = await withIsolatedCloudflaredEnv(
+      () => resolveCloudflared({ home, onPhase: (p) => { if (p === 'downloading') downloading = true; } }),
+    );
+    assert.equal(bin, cachePath, '应返回缓存路径');
+    assert.equal(downloading, false, '未触发下载');
+    assert.equal(fetched, 0, '缓存命中不得发起网络请求');
+  } finally {
+    globalThis.fetch = origFetch;
+    await fsp.rm(home, { recursive: true, force: true });
+  }
+});
+
+test('resolveCloudflared：12 字节垃圾缓存不命中，普通文件保留并进入下载', async () => {
+  const fsp = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { resolveCloudflared } = await import('../lib/tunnel.mjs');
+  const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'dshp-badcache-'));
+  const binDir = path.join(home, 'dsh-pocket', 'bin');
+  await fsp.mkdir(binDir, { recursive: true });
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const cachePath = path.join(binDir, `cloudflared${ext}`);
+  await fsp.writeFile(cachePath, 'not-a-binary'); // 12 字节
+  let downloading = false;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('offline test'); }; // 绝不跑真实网络
+  try {
+    await withIsolatedCloudflaredEnv(() => assert.rejects(
+      resolveCloudflared({ home, onPhase: (p) => { if (p === 'downloading') downloading = true; } }),
+      /所有源都不通/,
+      '垃圾缓存不得命中，应走下载并因离线失败',
+    ));
+    assert.equal(downloading, true, '应触发下载（说明没有把垃圾当缓存返回）');
+    assert.equal(
+      await fsp.readFile(cachePath, 'utf8'),
+      'not-a-binary',
+      '普通文件缓存不得被删除（避免误删另一进程刚发布的有效 final）',
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+    await fsp.rm(home, { recursive: true, force: true });
+  }
+});
+
+test('resolveCloudflared：缓存路径是目录时递归清理并进入下载', async () => {
+  const fsp = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { resolveCloudflared } = await import('../lib/tunnel.mjs');
+  const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'dshp-dircache-'));
+  const binDir = path.join(home, 'dsh-pocket', 'bin');
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const cachePath = path.join(binDir, `cloudflared${ext}`);
+  // 非普通文件（目录）：不清理的话 rename 发布必失败
+  await fsp.mkdir(path.join(cachePath, 'stale-child'), { recursive: true });
+  await fsp.writeFile(path.join(cachePath, 'stale-child', 'x'), 'x');
+  let downloading = false;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('offline test'); }; // 不跑真实网络
+  try {
+    await withIsolatedCloudflaredEnv(() => assert.rejects(
+      resolveCloudflared({ home, onPhase: (p) => { if (p === 'downloading') downloading = true; } }),
+      /所有源都不通/,
+      '目录缓存不得命中，应进入下载并因离线失败',
+    ));
+    assert.equal(downloading, true, '目录缓存不得命中，应进入下载');
+    const st = await fsp.stat(cachePath).catch(() => null);
+    assert.equal(st, null, '非普通文件缓存应被递归清理');
+  } finally {
+    globalThis.fetch = origFetch;
+    await fsp.rm(home, { recursive: true, force: true });
+  }
+});
+
+test('resolveCloudflared：目录缓存清理后能完成下载并原子发布（强制 linux 资产）', async () => {
+  const fsp = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { resolveCloudflared } = await import('../lib/tunnel.mjs');
+  const payload = makePayload(1_200_000); // >1MB 过尺寸门槛；<8MB 走单线程下载
+  const { port, server } = await rangeServer(payload, { supportRange: false });
+  const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'dshp-dircache-ok-'));
+  // 强制 linux：darwin 资产是 .tgz，解压需要 tar；隔离 PATH 里没有 tar，
+  // 本用例测的是「目录清理后裸二进制发布」，不强制 linux 会在 darwin 上红。
+  const cachePath = path.join(home, 'dsh-pocket', 'bin', 'cloudflared');
+  await fsp.mkdir(path.join(cachePath, 'stale-child'), { recursive: true });
+  await fsp.writeFile(path.join(cachePath, 'stale-child', 'x'), 'x');
+  const origFetch = globalThis.fetch;
+  const realPlatform = process.platform;
+  let downloading = false;
+  try {
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    globalThis.fetch = async (input, init) => {
+      const raw = typeof input === 'string' ? input : String((input && input.url) || input);
+      if (raw.startsWith(`http://127.0.0.1:${port}`)) return origFetch(raw, init);
+      if (raw.includes('api.github.com')) {
+        return new Response(JSON.stringify({ assets: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return origFetch(`http://127.0.0.1:${port}/cf`, init);
+    };
+    const bin = await withIsolatedCloudflaredEnv(() => resolveCloudflared({
+      home,
+      onPhase: (p) => { if (p === 'downloading') downloading = true; },
+    }));
+    assert.equal(bin, cachePath, '应发布到缓存路径');
+    assert.equal(downloading, true, '应真的下载');
+    const got = await fsp.readFile(cachePath);
+    assert.ok(got.equals(payload), '目录清理后必须发布完整文件');
+  } finally {
+    globalThis.fetch = origFetch;
+    Object.defineProperty(process, 'platform', { value: realPlatform, configurable: true });
+    await new Promise((r) => server.close(r));
+    await fsp.rm(home, { recursive: true, force: true });
+  }
 });
 
 // 仅 Linux 适用：假缓存文件名 cloudflared 无扩展名，Windows 候选名
 // （cloudflared.exe / cloudflared-windows-*.exe）永不匹配 → 必走真实下载挂网络。
-test('resolveCloudflared：Linux 上丢弃 Homebrew bottle 坏缓存（issue #22）', { skip: process.platform !== 'linux' && '仅 Linux 适用（Windows 候选名带 .exe，无扩展名假缓存永不匹配）' }, async () => {
+test('resolveCloudflared：Linux 上拒绝 Homebrew bottle 坏缓存并进入下载（issue #22）', { skip: process.platform !== 'linux' && '仅 Linux 适用（Windows 候选名带 .exe，无扩展名假缓存永不匹配）' }, async () => {
   const fsp = await import('node:fs/promises');
   const os = await import('node:os');
   const path = await import('node:path');
@@ -211,20 +397,109 @@ test('resolveCloudflared：Linux 上丢弃 Homebrew bottle 坏缓存（issue #22
   const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'dshp-homebrew-'));
   const binDir = path.join(home, 'dsh-pocket', 'bin');
   await fsp.mkdir(binDir, { recursive: true });
-  // 模拟 Linux Homebrew bottle 坏缓存：文件含 @@HOMEBREW_PREFIX@@ 占位符
-  await fsp.writeFile(path.join(binDir, 'cloudflared'), '@@HOMEBREW_PREFIX@@/lib/ld.so\x00fake-binary');
+  // 模拟 Linux Homebrew bottle 坏缓存：>1MB（过尺寸门槛）且含 @@HOMEBREW_PREFIX@@ 占位符
+  const head = Buffer.from('@@HOMEBREW_PREFIX@@/lib/ld.so\x00');
+  await fsp.writeFile(path.join(binDir, 'cloudflared'), Buffer.concat([head, Buffer.alloc(1024 * 1024, 0x41)]));
   let downloading = false;
-  // 在 Linux 上会触发删除 + 重新下载（下载会失败因网络，但我们只验证"不命中坏缓存"）
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('offline test'); }; // 不跑真实网络
   try {
-    await resolveCloudflared({ home, onPhase: (p) => { if (p === 'downloading') downloading = true; } });
-  } catch { /* 下载失败可接受 */ }
-  // 坏缓存应已被删除（不再被当成可用二进制）
-  const stillThere = await fsp.readFile(path.join(binDir, 'cloudflared'), 'utf8').catch(() => null);
-  // 若系统是 Linux 且触发了下载流程 → 文件被删/被覆盖；macOS 上本测试不适用（无 Homebrew 检查）
-  if (process.platform === 'linux') {
-    assert.ok(stillThere === null || !stillThere.includes('@@HOMEBREW_PREFIX@@'), '坏缓存被丢弃');
+    // 坏缓存不得命中 → 进入下载（下载离线失败可接受）
+    try {
+      await withIsolatedCloudflaredEnv(
+        () => resolveCloudflared({ home, onPhase: (p) => { if (p === 'downloading') downloading = true; } }),
+      );
+    } catch { /* 下载失败可接受 */ }
+    // 普通文件坏缓存不删除（删除会与另一进程刚发布的 final 竞态），留给 publishVerified 原子替换
+    const stillThere = await fsp.readFile(path.join(binDir, 'cloudflared'), 'utf8').catch(() => null);
+    if (process.platform === 'linux') {
+      assert.equal(downloading, true, '坏缓存不得命中，应触发下载流程');
+      assert.ok(stillThere !== null && stillThere.includes('@@HOMEBREW_PREFIX@@'), '普通文件坏缓存不得被删除');
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+    await fsp.rm(home, { recursive: true, force: true });
   }
-  await fsp.rm(home, { recursive: true, force: true });
+});
+
+// ---------- 缓存可用性探测（task-19） ----------
+
+test('isUsableCachedCloudflared：12B/随机垃圾/缺失/目录/小可执行文件拒绝，真实可执行通过', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dshp-usable-'));
+  try {
+    const tiny = join(dir, 'tiny');
+    await writeFile(tiny, Buffer.alloc(12, 0x41));
+    assert.equal(await isUsableCachedCloudflared(tiny), false, '12 字节垃圾必须拒绝');
+
+    const garbage = join(dir, 'garbage');
+    await writeFile(garbage, randomBytes(1_200_000));
+    assert.equal(await isUsableCachedCloudflared(garbage), false, '>1MB 随机垃圾必须拒绝');
+
+    const missing = join(dir, 'missing');
+    assert.equal(await isUsableCachedCloudflared(missing), false, '缺失必须拒绝');
+
+    const asDir = join(dir, 'as-dir');
+    await mkdir(asDir, { recursive: true });
+    assert.equal(await isUsableCachedCloudflared(asDir), false, '目录必须拒绝');
+
+    // 尺寸门槛非空断言：可执行但 <1MB 也必须拒绝（tar.exe --version exit 0 / true）
+    assert.equal(
+      await isUsableCachedCloudflared(smallExecutable()),
+      false,
+      '小于 MIN_CACHED_BYTES 的可执行文件必须拒绝',
+    );
+
+    const real = await installRealExecutable(join(dir, process.platform === 'win32' ? 'real.exe' : 'real'));
+    assert.equal(await isUsableCachedCloudflared(real), true, '真实可执行文件应可用');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('probeCloudflaredBinary：--version 退出 0 才通过；缺失/垃圾/非 0/超时均 false', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dshp-probe-'));
+  try {
+    const real = await installRealExecutable(join(dir, process.platform === 'win32' ? 'real.exe' : 'real'));
+    assert.equal(await probeCloudflaredBinary(real), true, '--version exit 0 → true');
+
+    assert.equal(await probeCloudflaredBinary(join(dir, 'missing')), false, '缺失 → false');
+
+    const garbage = join(dir, process.platform === 'win32' ? 'garbage.exe' : 'garbage');
+    await writeFile(garbage, randomBytes(1024 * 1024));
+    assert.equal(await probeCloudflaredBinary(garbage), false, '不可执行垃圾 → false');
+
+    const nonzero = process.platform === 'win32'
+      ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'where.exe')
+      : (process.platform === 'darwin' ? '/usr/bin/false' : '/bin/false');
+    assert.equal(await probeCloudflaredBinary(nonzero), false, '非 0 退出 → false');
+
+    // node 启动约 100ms；1ms 超时必走 timeout 分支（kill + 一次性 settle）
+    const started = Date.now();
+    assert.equal(await probeCloudflaredBinary(process.execPath, { timeoutMs: 1 }), false, '超时 → false');
+    assert.ok(Date.now() - started < 5_000, '超时必须及时结算，不能挂死');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('probeCloudflaredBinary：超时 kill 子进程（POSIX marker 证据）', { skip: process.platform === 'win32' && '需要 POSIX shebang 假程序' }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dshp-slow-'));
+  try {
+    const marker = join(dir, 'finished');
+    const slow = join(dir, 'slow-cloudflared');
+    // 若没被 kill，1s 后会写 marker；超时 150ms 必须让它永远写不出来
+    const script = '#!/bin/sh\nsleep 1\nprintf done > ' + JSON.stringify(marker) + '\n';
+    await writeFile(slow, script, { mode: 0o755 });
+    const started = Date.now();
+    assert.equal(await probeCloudflaredBinary(slow, { timeoutMs: 150 }), false, '超时 → false');
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 3_000, `超时结算异常慢: ${elapsed}ms`);
+    await new Promise((r) => setTimeout(r, 1_300));
+    const finished = await readFile(marker).then(() => true).catch(() => false);
+    assert.equal(finished, false, '超时后子进程必须被 kill，不能继续跑到写 marker');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 // ---------- Quick Tunnel URL 解析（issue #32） ----------

@@ -194,6 +194,26 @@ node --check。产物 `client/client.js` 由 esbuild 打包 upstream/ + 适配�
   （策略真值表 + structured-only 源码/产物契约 + legacy slot/DOM 标记缺席）。
   真机菜单样式/顺序未在真机媒体条件下验证。
 
+- #18 `debug.ts` 调试 beacon 改为显式 `?beacon=<url>` 才启动（2026-11-08；Android Chrome
+  142+ Local Network Access 提示）——旧实现 `params.get('beacon') || 'http://127.0.0.1:3199/diag'`
+  在只带 `?mobile-nav-debug` 时每 2s POST 回环地址，Android Chrome 把回环请求视为访问本机
+  服务并弹 LNA 授权。改为 `const beacon = params.get('beacon')`，仅当非 null 且非空才
+  `setInterval`；`?mobile-nav-debug` 只保留徽章与错误捕获，不再发任何请求。
+  防回归：`test/mobile-nav.test.js`（无 loopback 默认值 + 条件定时器源码契约；bundle
+  不再含 `127.0.0.1:3199`）。
+
+- #19 `effects/subagent-chip-touch.ts` 触摸打开后补发 synthetic click 置 pin（2026-11-08；
+  真机：右上角「N 个子智能体」chip tap 后菜单约 1s 自动收起）——pointerup 仍用 ArrowDown
+  走宿主键盘路径打开，但随后 capture 吞掉真实 tap click，宿主 native onClick 没跑，
+  pinnedRef 仍为 false；宿主 CatalogDropdown 的 onPointerLeave(120ms) 把菜单收起。修法：
+  ArrowDown dispatch 返回后（React 已 flush open 态）、`toggledTrigger` 赋值前，先清
+  `toggledTrigger = null` 再 `trigger.click()`：synthetic click 不被本 shim 吞，宿主的
+  native onClick 在 open 态只置 pinned；随后照旧登记并吞真实 tap click。Escape（关闭）
+  路径不补 click——否则 native onClick 会把刚关的菜单重新打开。旧宿主无 onClick 时
+  click 为 no-op，ArrowDown 仍打开；hover swallow 原样保留。
+  防回归：`test/mobile-nav.test.js`（顺序契约 ArrowDown→click→arm + 关闭路径不 click +
+  fake DOM 行为：synthetic click 到达 native、真实 click 被吞）。
+
 **历史对账基线：v3.2.0 (473a78b)（已被 2026-11-03 的 main @2cf9061 取代，见上一节）。**
 当时相对 v3.1.0 的 14 条补丁：#12
 `effects/reasoning-defaults.ts` 随上游 v3.2.0 退休整份删除、补丁作废；#13 的
@@ -593,6 +613,20 @@ origin/main 在 `8828e14`（v3.0.0）删除了随机域名 Quick Tunnel，只保
 - **上游 MobileNavOverlay → 已被上游自己的 reconciler 任务取代**：v2.3.0 的
   overlay-backdrop-fab 任务（createOverlayTask）就是 backdrop + FAB 的实现，pocket 旧
   MobileNavOverlay.tsx + nav-targets.mjs 已退役删除。
+
+## 镜像内旧宿主兼容分支（故意保留，不在本地清理）
+
+`upstream/` 是零手改的整目录镜像、sync 会覆盖，本地删只会把上游文件改成分叉，
+下次同步还得重新解冲突。两类条目要分开看，但当前都**故意保留**，等上游自己退休再清：
+
+- **仍在使用的旧宿主兼容层**：`core/icon-compat.ts`（宿主图标组件形状）、
+  `core/sessions-compat.ts`（会话服务跨代形状）、`core/layout-compat.ts`（面板选择器
+  探测）与依赖它们的 `components/ComposerFileButton.tsx`。这些仍被其它镜像模块 import，
+  删掉会直接编译失败或丢功能，**不是清理候选**。
+- **真正的 orphan（pocket 补丁造成）**：`styles/misc.css.ts` 里已无生产者的
+  `[data-mobile-nav="session-delete"]` 选择器；已不再被 `index.tsx` 引用的
+  `effects/session-menu.ts`（structured 删除只走 `ctx.contextMenus`，见上方补丁台账
+  #17）。它们当前没有行为，但删除等于改镜像，sync 后照样要重解冲突；收益小、成本高。
 
 ## 已知行为差异（相对 pocket v1.0.0 时代移植）
 

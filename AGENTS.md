@@ -123,12 +123,12 @@ cp "$DSH_HOME/profiles/web/pnpm-lock.yaml" "$DSH_HOME/profiles/web/pnpm-lock.yam
 ## 四、测试
 
 ```sh
-npm test          # 410 个用例（406 pass / 4 skip）
+npm test          # 436 个用例（431 pass / 5 skip）
 ```
 
 - `test/tunnel-args.test.js` 有 3 条在 Windows 上 **skip**（依赖 POSIX shebang 的隧道参数
-  测试），这是上游的预期行为，不是回归。另有 `test/download.test.js` 1 条**非 Linux 一律
-  skip**（Windows 与 macOS 都算），合计 4 条。
+  测试），这是上游的预期行为，不是回归。另有 `test/download.test.js` 2 条 **skip**：1 条
+  非 Linux 一律 skip（Windows 与 macOS 都算），1 条 POSIX-only 的超时 kill 用例，合计 5 条。
 - 改 CSS 或样式时，**契约测试只证明字符串还在、不证明渲染结果**。这类改动必须在真机媒体
   条件下实测 —— 桌面 UA 下 `(max-width:1023px) and (pointer:coarse)` 整块不生效，什么都测不出来。
   方法论见 `client/mobile/PORTING.md` 的「判『选择器是否失效』的正确方法」一节。
@@ -244,7 +244,7 @@ git commit -m "chore(sync): 同步 origin/main 至 <短 sha>（<上游版本>）
 **足迹里已有生产代码**（2026-10-25 起，Quick Tunnel 恢复）。冲突面比过去大：sync 时要特别
 检查 `lib/service.mjs`、`lib/settings.mjs`、`client/index.jsx`，解完冲突必须跑全量测试。
 
-### 本地功能补丁：Quick Tunnel（当前 3.0.10-local.2）
+### 本地功能补丁：Quick Tunnel（当前 3.0.10-local.3）
 
 origin/main 在 `8828e14`（v3.0.0）删除了随机域名 Quick Tunnel，只保留用户自配的固定域名。
 本 fork 恢复它，因为 Quick Tunnel **不需要 Cloudflare 账号/域名**，是「没有 CF 账号」场景

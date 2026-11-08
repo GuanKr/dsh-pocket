@@ -15,6 +15,8 @@ const {
 const apply = readFileSync(new URL('../client/mobile/mobile-apply.tsx', import.meta.url), 'utf8');
 const layoutCss = readFileSync(new URL('../client/mobile/upstream/styles/layout.css.ts', import.meta.url), 'utf8');
 const bundle = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+const debug = readFileSync(new URL('../client/mobile/upstream/debug.ts', import.meta.url), 'utf8');
+const chipTouch = readFileSync(new URL('../client/mobile/upstream/effects/subagent-chip-touch.ts', import.meta.url), 'utf8');
 
 test('席位面板不得叠位移（2026-10-12 真机实测：translateX(-50%) 把面板甩出视口左侧 152px）', () => {
   // 2026-10-15 rebase 对账：本地原补丁只加一条 transform:none——清掉旧配方
@@ -93,4 +95,184 @@ test('抽屉 frame 样式 + 桌面隐藏闸在产物中（宽屏/鼠标设备不
     '桌面隐藏闸存在（toggle/files/fab/backdrop 在 ≥1024px 或非触控指针下 display:none）',
   );
   assert.ok(bundle.includes('data-sidebar-collapsed'), '抽屉状态订阅 data-sidebar-collapsed 存在（a11y 与 chrome 状态）');
+});
+
+test('debug beacon：只有显式 ?beacon=<url> 才启动，?mobile-nav-debug 不再回环 POST（LNA 提示）', () => {
+  assert.ok(debug.includes("const beacon = params.get('beacon')"), '必须只读取显式 beacon 参数');
+  assert.ok(!/params\.get\('beacon'\)\s*\|\|/.test(debug), '不得回退到默认 URL');
+  assert.ok(!debug.includes('127.0.0.1:3199'), '源码不得再含默认回环地址');
+  assert.match(
+    debug,
+    /beacon === null \|\| beacon === ''\s*\?\s*0\s*:\s*setInterval\(/,
+    'beacon 定时器必须条件启动（null/空值都不启动）',
+  );
+  assert.ok(debug.includes('clearInterval(beaconTimer)'), '条件定时器仍必须清理');
+  assert.ok(!bundle.includes('127.0.0.1:3199'), 'bundle 不得含默认回环地址（防止旧产物）');
+  assert.ok(bundle.includes('mobile-nav-debug'), '徽章本身必须保留');
+});
+
+test('subagent chip touch：打开路径在 ArrowDown 后补 synthetic click，再登记 click swallow', () => {
+  const start = chipTouch.indexOf('const onPointerUp');
+  const end = chipTouch.indexOf('const onClick', start);
+  assert.ok(start > 0 && end > start, '必须能定位 onPointerUp 主体');
+  const body = chipTouch.slice(start, end);
+  const key = body.indexOf("key: open ? 'Escape' : 'ArrowDown'");
+  const click = body.indexOf('trigger.click()');
+  const arm = body.indexOf('toggledTrigger = trigger');
+  assert.ok(key > 0, 'ArrowDown/Escape 键盘路径必须保留');
+  assert.ok(click > key, 'synthetic click 必须在 dispatch ArrowDown 之后（React 已 flush open 态）');
+  assert.ok(arm > click, '登记 swallow 必须在 synthetic click 之后（否则会被本 shim 吞）');
+  assert.ok(body.indexOf('toggledTrigger = null') < click, 'synthetic click 前必须清掉旧的 swallow target');
+  assert.ok(body.includes('if (!open) trigger.click()'), '只有打开路径补 click；Escape 关闭路径不得点击');
+  assert.ok(chipTouch.includes('SWALLOWED_TYPES'), '现有 hover swallow 必须保留');
+  assert.ok(chipTouch.includes("document.addEventListener('click', onClick, true)"), '真实 tap click 的 capture 吞噬必须保留');
+  assert.ok(bundle.includes('||c.click()'), 'bundle 必须包含 chip synthetic click（防止只改源码忘了重建产物）');
+});
+
+test('subagent chip touch（fake DOM）：synthetic click 到达原生 onClick 置 pin，真实 tap click 被吞', async () => {
+  const { build } = await import('esbuild');
+  const { fileURLToPath } = await import('node:url');
+  const built = await build({
+    entryPoints: [fileURLToPath(new URL('../client/mobile/upstream/effects/subagent-chip-touch.ts', import.meta.url))],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    write: false,
+    logLevel: 'silent',
+  });
+  const moduleUrl = `data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`;
+
+  const capture = new Map();
+  const bubble = new Map();
+  const push = (map, type, fn) => map.set(type, [...(map.get(type) ?? []), fn]);
+  const pull = (map, type, fn) => map.set(type, (map.get(type) ?? []).filter((it) => it !== fn));
+  const documentStub = {
+    addEventListener(type, fn, useCapture) {
+      push(useCapture ? capture : bubble, type, fn);
+    },
+    removeEventListener(type, fn, useCapture) {
+      pull(useCapture ? capture : bubble, type, fn);
+    },
+    dispatch(type, target, extra = {}) {
+      const event = {
+        type,
+        target,
+        propagationStopped: false,
+        immediateStopped: false,
+        stopPropagation() { this.propagationStopped = true; },
+        stopImmediatePropagation() { this.propagationStopped = true; this.immediateStopped = true; },
+        ...extra,
+      };
+      for (const fn of capture.get(type) ?? []) {
+        fn(event);
+        if (event.immediateStopped) break;
+      }
+      if (!event.propagationStopped) for (const fn of bubble.get(type) ?? []) fn(event);
+      return event;
+    },
+  };
+
+  class FakeElement {
+    constructor({ chip = false, hover = false } = {}) {
+      this.chip = chip;
+      this.hover = hover;
+      this.expanded = 'false';
+      this.pinned = false;
+      this.clicks = 0;
+      this.keys = [];
+    }
+    closest(selector) {
+      if (selector.includes('aria-haspopup="tree"')) return this.chip ? this : null;
+      if (selector.includes('ZKlsPq_root')) return this.hover ? this : null;
+      return null;
+    }
+    getAttribute(name) {
+      return name === 'aria-expanded' ? this.expanded : null;
+    }
+    dispatchEvent(event) {
+      this.keys.push(event.key);
+      if (event.key === 'ArrowDown') this.expanded = 'true';
+      if (event.key === 'Escape') this.expanded = 'false';
+      return true;
+    }
+    click() {
+      this.clicks += 1;
+      return documentStub.dispatch('click', this);
+    }
+  }
+  class FakeKeyboardEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.key = init.key;
+      this.bubbles = init.bubbles;
+      this.cancelable = init.cancelable;
+    }
+  }
+
+  const saved = {
+    window: globalThis.window,
+    document: globalThis.document,
+    Element: globalThis.Element,
+    PointerEvent: globalThis.PointerEvent,
+    KeyboardEvent: globalThis.KeyboardEvent,
+  };
+  let cleanup;
+  try {
+    globalThis.window = { matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }) };
+    globalThis.document = documentStub;
+    globalThis.Element = FakeElement;
+    globalThis.PointerEvent = class PointerEvent {};
+    globalThis.KeyboardEvent = FakeKeyboardEvent;
+    const mod = await import(moduleUrl);
+    mod.installSubagentChipTouch({ effect: (fn) => { cleanup = fn(); } });
+
+    // 宿主 CatalogDropdown 的 native onClick：开着时置 pin，关着时打开。
+    const trigger = new FakeElement({ chip: true });
+    documentStub.addEventListener('click', (event) => {
+      if (event.target !== trigger) return;
+      if (trigger.expanded === 'true') trigger.pinned = true;
+      else trigger.expanded = 'true';
+    });
+
+    // 一次 tap：pointerup 打开 + synthetic click 置 pin。
+    documentStub.dispatch('pointerup', trigger, { pointerType: 'touch' });
+    assert.deepEqual(trigger.keys, ['ArrowDown'], '打开仍走 ArrowDown 键盘路径');
+    assert.equal(trigger.expanded, 'true');
+    assert.equal(trigger.clicks, 1, '打开路径必须补一次 synthetic click');
+    assert.equal(trigger.pinned, true, 'synthetic click 必须到达宿主 native onClick 并置 pin');
+
+    // tap 的真实 click：必须被 shim 吞掉，不得二次 toggle。
+    const realTapClick = documentStub.dispatch('click', trigger);
+    assert.equal(realTapClick.propagationStopped, true, '真实 tap 的 click 必须被 shim 吞掉');
+    assert.equal(trigger.expanded, 'true', '吞掉后不能被 native onClick 再 toggle');
+    assert.equal(trigger.pinned, true);
+
+    // 关闭路径（Escape）：不得补 synthetic click，否则 native onClick 会把菜单重开。
+    trigger.clicks = 0;
+    documentStub.dispatch('pointerup', trigger, { pointerType: 'touch' });
+    assert.deepEqual(trigger.keys, ['ArrowDown', 'Escape']);
+    assert.equal(trigger.expanded, 'false', 'Escape 必须关闭');
+    assert.equal(trigger.clicks, 0, '关闭路径不得补 synthetic click');
+    const closeTapClick = documentStub.dispatch('click', trigger);
+    assert.equal(closeTapClick.propagationStopped, true, '关闭路径真实 click 仍须被吞');
+    assert.equal(trigger.expanded, 'false');
+
+    // 旧宿主：没有 native onClick。synthetic click 是 no-op，ArrowDown 仍打开。
+    const legacyTrigger = new FakeElement({ chip: true });
+    documentStub.dispatch('pointerup', legacyTrigger, { pointerType: 'touch' });
+    assert.deepEqual(legacyTrigger.keys, ['ArrowDown']);
+    assert.equal(legacyTrigger.clicks, 1, '旧宿主也会发一次 synthetic click（无人接收即 no-op）');
+    assert.equal(legacyTrigger.expanded, 'true', '旧宿主仍靠 ArrowDown 打开');
+
+    // hover swallow 未删除：触摸窗口内的可信合成 hover 仍被吞，非可信事件放行。
+    const hoverTarget = new FakeElement({ hover: true });
+    assert.equal(documentStub.dispatch('mouseleave', hoverTarget, { isTrusted: false }).immediateStopped, false);
+    assert.equal(documentStub.dispatch('mouseleave', hoverTarget, { isTrusted: true }).immediateStopped, true);
+  } finally {
+    cleanup?.();
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+  }
 });

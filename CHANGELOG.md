@@ -1,5 +1,5 @@
 > 说明：本文件同步自 origin/main，以下版本条目中的发布信息与测试数为上游原文；本 fork 的本地
-> 验证口径以 AGENTS.md / `npm test` 为准（当前 3.0.10-local.2，全量用例数见 AGENTS.md）。
+> 验证口径以 AGENTS.md / `npm test` 为准（当前 3.0.10-local.3，全量用例数见 AGENTS.md）。
 
 ## [3.0.10](https://github.com/daha1216/dsh-pocket/compare/v3.0.9...v3.0.10) (2026-11-05)
 

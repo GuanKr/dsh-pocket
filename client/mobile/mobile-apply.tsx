@@ -16,6 +16,7 @@ import { installSessionDelete } from './session-menu-slot.tsx'
 import { startFileGuard } from './fileGuard.ts'
 import { resolveLayout, persistLayoutFromUrl } from './layout-mode.mjs'
 import { createSettlingGuard, createFreezeDetector, resolveLinkVerdict, SETTLING_STALE_MS } from './settling-watchdog.mjs'
+import { mutationsOutsideChatFlow, mutationsTouchSelector } from './mutation-relevance.mjs'
 import { POCKET_RPC_CHANNEL, POCKET_ENDPOINTS, MOBILE_RIGHTBAR_ATTRIBUTE, MOBILE_RIGHTBAR_EVENT, MOBILE_PINCH_ZOOM_ATTRIBUTE, MOBILE_PINCH_ZOOM_EVENT, MOBILE_FONT_ATTRIBUTE, MOBILE_FONT_EVENT, MOBILE_FONT_SIZE_VAR, MOBILE_FONT_MIN, MOBILE_FONT_MAX } from '../api.js'
 // H4：fileGuard 的用户可见文案迁入词典（client/pocket-locales.js，NS='pocket'）。
 // 这里只导入命名空间 id；词典本体由 client/index.jsx 统一注册（bind 是惰性取词，
@@ -734,12 +735,10 @@ export function mobileApply(ctx: ClientContext): void {
     const schedule = (): void => { if (raf === 0) raf = requestAnimationFrame(() => { raf = 0; sync() }) }
     sync()
     const observer = new MutationObserver((mutations) => {
-      // 输入法/流式输出会持续改 characterData 与文本节点，那些与弹层无关。
-      for (const m of mutations) {
-        if (m.type !== 'childList') continue
-        for (const n of m.addedNodes) { if (n.nodeType === 1) { schedule(); return } }
-        for (const n of m.removedNodes) { if (n.nodeType === 1) { schedule(); return } }
-      }
+      // 输入法/流式输出会持续改 characterData 与文本节点，那些与弹层无关；
+      // 正文流里的元素增删同样不可能产生/移除弹层。只有相关 dialog 增删才排程，
+      // 否则流式期间每个 token 都会放大成一次全文档 querySelectorAll(DIALOG)。
+      if (mutationsTouchSelector(mutations, DIALOG)) schedule()
     })
     observer.observe(document.body, { childList: true, subtree: true })
     return () => {
@@ -770,12 +769,10 @@ export function mobileApply(ctx: ClientContext): void {
     const schedule = (): void => { if (raf === 0) raf = requestAnimationFrame(check) }
     const observer = new MutationObserver((mutations) => {
       // 只关心结构变化（explorer 列的出现/消失）。流式输出期间每个 token 都是
-      // 文本节点增删，若不区分，流式全程每帧都要为这个几乎不变的标记跑两次
-      // 全文档 querySelector——纯文本突变直接跳过。
-      for (const m of mutations) {
-        for (const n of m.addedNodes) { if (n.nodeType !== 3) { schedule(); return } }
-        for (const n of m.removedNodes) { if (n.nodeType !== 3) { schedule(); return } }
-      }
+      // 正文流内的节点增删，若不区分，流式全程每帧都要为这个几乎不变的标记跑
+      // 两次全文档 querySelector。helper 跳过 chat flow 内记录与纯文本突变；
+      // 正文之外的元素增删（含 frame 晚挂载）仍排程，1500ms 惰性渲染兜底保留。
+      if (mutationsOutsideChatFlow(mutations)) schedule()
     })
     observer.observe(document.body, { childList: true, subtree: true })
     return () => {
@@ -966,6 +963,9 @@ export function mobileApply(ctx: ClientContext): void {
     };
 
     const SETTLING_SELECTOR = '[data-phase="settling"],[data-content-phase="settling"]';
+    // 观察器重扫的触发面：settling 的两个载体 + 我们自己的 stale 标记。普通元素
+    // 增删（流式正文每帧都有）不改变 settling 集合，不应唤醒全文档扫描。
+    const SETTLING_MUTATION_SELECTOR = '[data-phase="settling"],[data-content-phase="settling"],[data-dshp-settling-stale]';
 
     const scan = (): void => {
       raf = 0;
@@ -1000,13 +1000,17 @@ export function mobileApply(ctx: ClientContext): void {
     };
 
     const observer = new MutationObserver((mutations) => {
-      // 流式输出期间每个 token 都是文本节点增删。settling 只由属性与结构变化
-      // 触发，纯文本突变直接跳过，避免每帧对全文档跑 querySelectorAll。
+      // attributes：attributeFilter 已收窄到 data-phase / data-content-phase，
+      // 命中即状态翻转，直接排程。
+      // childList：只有 settling 载体 / stale 标记节点本身增删才排程。流式输出
+      // 期间每个 token 都是普通节点增删，旧实现会把它放大成每帧全文档
+      // querySelectorAll；纯文本记录同样不算相关。这里**不套** chat-flow 过滤：
+      // 内嵌会话体的 data-content-phase 可能就渲染在正文流里，而 settling 载体
+      // 本身的增删很稀疏，不会把流式开销带回来。
       for (const m of mutations) {
         if (m.type === 'attributes') { schedule(); return; }
-        for (const n of m.addedNodes) { if (n.nodeType !== 3) { schedule(); return; } }
-        for (const n of m.removedNodes) { if (n.nodeType !== 3) { schedule(); return; } }
       }
+      if (mutationsTouchSelector(mutations, SETTLING_MUTATION_SELECTOR, { skipChatFlow: false })) schedule();
     });
     observer.observe(document.documentElement, {
       childList: true,

@@ -32,12 +32,21 @@ import { installMobileEffect } from '../platform/breakpoints.ts'
  *    closes (both verified against the live component in both upstream
  *    versions). React delivers dispatched KeyboardEvents to onKeyDown like
  *    any bubbling event.
- * 2. Swallow the tap's own follow-up click on the trigger we just toggled,
+ * 2. On the open path, replay one synthetic click on the trigger *after*
+ *    ArrowDown and *before* arming the click swallow. The host's native
+ *    onClick sees the menu already open and only sets its pinnedRef, which
+ *    is what stops the host's own pointer-leave hover timer (120 ms) from
+ *    closing the card about a second later ("tap opens, then closes on its
+ *    own"). The synthetic click is fired while toggledTrigger is null, so
+ *    this shim's capture handler lets it through; only the tap's real
+ *    follow-up click is swallowed.
+ * 3. Swallow the tap's own follow-up click on the trigger we just toggled,
  *    so a native onClick (era 2) can never cancel the keyboard-path
  *    toggle. On the hover-only build the click never toggled anything, so
- *    swallowing it is a no-op — one deterministic toggle per tap across
- *    both upstreams.
- * 3. For a short window after every touch pointer activity, swallow trusted
+ *    swallowing it is a no-op; the synthetic click above is a no-op too
+ *    (there is no onClick), and ArrowDown still opens. One deterministic
+ *    toggle per tap across both upstreams.
+ * 4. For a short window after every touch pointer activity, swallow trusted
  *    synthesized mouseover/out/enter/leave events targeting the lineage
  *    root or its menu, so era-1 hover timers can neither cancel our toggle
  *    nor resurrect a just-closed card (no-op on rc.6, which has no hover
@@ -92,6 +101,8 @@ export function installSubagentChipTouch(ctx: ClientContext): void {
       const trigger = target.closest<HTMLElement>(CHIP_TRIGGER_SELECTOR)
       if (trigger === null) return
       const open = trigger.getAttribute('aria-expanded') === 'true'
+      // Never let a stale swallow target intercept our own synthetic click.
+      toggledTrigger = null
       // The component's own keyboard path: navigate() treats ArrowDown as
       // open (+focus first row) and Escape as close-with-focus-restore.
       trigger.dispatchEvent(
@@ -101,6 +112,14 @@ export function installSubagentChipTouch(ctx: ClientContext): void {
           cancelable: true,
         }),
       )
+      // Open path only: the menu is open now (React flushes the discrete
+      // keydown update before dispatchEvent returns), so the host's native
+      // onClick pins it instead of toggling again. Escape must NOT click —
+      // a native onClick on a closed menu would reopen it.
+      // This runs before toggledTrigger is armed: the capture onClick below
+      // sees null and lets the synthetic click reach the host. The real tap
+      // click that follows pointerup is then swallowed as before.
+      if (!open) trigger.click()
       toggledTrigger = trigger
       toggledUntil = Date.now() + CLICK_GRACE_MS
     }
