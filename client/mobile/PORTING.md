@@ -67,7 +67,7 @@ node --check。产物 `client/client.js` 由 esbuild 打包 upstream/ + 适配�
    （`ctx.inject([...], cb)` 懒加载，如 inputTriggers/remote.workspaceFiles）不进
    静态表，宿主 0.2.0-rc.1 原生支持。
 4. **激活冒烟**：`node client\repro-activate.mjs`（桩环境直跑 bundle 的 apply()，
-   应打印 `apply() completed` + 47 effects + locale NS 清单；NS 重名/漏 inject
+   应打印 `apply() completed` + 49 effects + locale NS 清单；NS 重名/漏 inject
    一律当场炸）。比「重启后拿手机试」快得多。
 5. **重打下方「upstream/ 内的 pocket 手工补丁」清单**——sync 会整目录覆盖，丢了会静默回归。
 
@@ -101,6 +101,37 @@ node --check。产物 `client/client.js` 由 esbuild 打包 upstream/ + 适配�
 3.0.10 问题（question-frame 根节点复合锚、panel-exit 观察器补 subtree），登记为 #16；
 审查还加固了构建期注释剥离（字符串/url 感知扫描器 + 夹具/bundle 直测）并把 `scripts/`
 纳入 npm 包。`npm test` = 391 项（387 pass / 4 skip）。
+
+**2026-11-10 同步 origin 3.0.12（3.0.11 + 3.0.12，宿主 0.2.2-rc.1）**：origin 新增
+两个修复提交（b5f7b79、6a468ac），相对上次同步点 2b56c46 共 16 个文件。吸收要点：
+- **整页空白（3.0.11）**：宿主 0.2.2-rc.1 给 frame 子元素显式 grid 放置（会话列 1/2、
+  右栏 1/3、整宽 bottomRow），移动壳把宽度留在第 1 轨而侧栏已绝对定位 → 会话列 0px。
+  `layout.css.ts` 模板改回 `minmax(0,1fr) 0 0`，新增
+  `> :has([data-conversation-region])`（会话页）与 `[class*="_centerCol"]`（插件/设置等
+  嵌套视图，后代锚够得着 display:contents 包装）两条语义钉位；侧栏锚点统一
+  `[class*="_sidebarCol"]`。**本地 #15 的 `0 minmax(0,1fr) 0` + center 钉 track 2 方案
+  同步退役**（见 #15 的 2026-11-10 注），仅保留 mask 隐藏与 visibility 覆盖两条 pocket 事实。
+- **谱系 chip 触摸（上游 v3.3.5 #283）**：`subagent-chip-touch.ts` 吞名单补
+  `pointerout`/`pointerleave`。本地 #19 的 synthetic click 置 pin 继续保留，两层互补
+  （见 #19 的 2026-11-10 注）。
+- **侧栏手势（v3.3.5 #275）**：`sidebar-swipe.ts` 起手不再要求左右 45% 边带，改轴锁方向
+  判据；`armedOpen` 分支加 `stillOpening`，修「滑开又收回」。本地 #4 的 willChange /
+  起手守卫 / findDrawer 锚点原样保留。
+- **顶栏页签（v3.3.5 #276 + 2026-11-09 真机）**：`misc.css.ts` 恢复「更多视图」⋯
+  （`viewsMoreAnchor` flex:0 0 auto）；`layout.css.ts` 页签负 margin 归零 + gap 6px、
+  tablist 改 `flex:1 1 auto`/`min-width:0` 给 ⋯ 让位；页首失效规则（
+  `section[data-plugin-panel] > [class*="_pageHead"]`）按上游 #274 删除。本地
+  `POCKET_EXTRA_CSS` 的页签外边距归零保留（上游同向），间距以 layout.css 的 6px 为准。
+- **插件元数据（v3.3.5 #279）**：`assets/icon.png` + `scripts/make-icon.py` +
+  `locale/{zh,en}.json`；package.json 增 icon / exports / files。本地 files 的
+  `scripts` 与 engines.dsh `^0.2.2-rc.1` 保留。
+- **链路看门狗（3.0.12）**：`mobile-apply.tsx` 新增前台连续 12s 判 down 主动
+  `connection.reconnect()`（退避 6/12/24/60s、切前台立即评估）；本地观察器精确触发批
+  （`mutation-relevance.mjs`）保留。
+测试：`npm test` = 446 项（441 pass / 5 skip）。新增上游 `mobile-frame-grid` 4 项、
+`upstream-v335-port` 6 项；本地 `mobile-drawer-host` 已重写为「新 grid 契约 + 旧方案
+不得回流」。**真机媒体条件下仍需复验**（390×844 / pointer:coarse）：会话页、插件页、
+抽屉开合、滑动、页签与谱系 chip。
 
 **哈希重锚（pocket 侧对宿主 0.2.1-rc.5 的额外对账）**：上游新效果里仍有 4 个精确哈希
 选择器锚在 rc.2 的 class map（`Mbwy4a_*`），rc.5 已换代为 `wnLwla_*`（后缀名不变）。
@@ -157,6 +188,12 @@ node --check。产物 `client/client.js` 由 esbuild 打包 upstream/ + 适配�
   与点遮罩关闭都作用在 mask 上）；⑤`mobile-apply.tsx` 刘海 padding 选择器
   同步换锚。防回归：`test/mobile-drawer-host.test.js`；真机媒体条件下复验
   （390×844 / pointer:coarse）主页面、抽屉开合、滑动手势与点遮罩关闭。
+  **2026-11-10 更新**：①的 grid 部分已被上游 3.0.11 的语义锚方案取代并退役
+  （模板 `minmax(0,1fr) 0 0` + `> :has([data-conversation-region])` /
+  `[class*="_centerCol"]` 钉 track 1），侧栏锚点 CSS 侧统一为上游客名后缀
+  `_sidebarCol`；②的 mask `display:none` 与 `visibility:visible` 仍是本仓事实；
+  ③④⑤的 sidebarCol 锚点继续有效。新契约：`test/mobile-frame-grid.test.js`
+  （上游）+ 重写后的 `test/mobile-drawer-host.test.js`（本地不变量 + 旧方案禁回流）。
 - #16 2026-11-05 同步 3.0.10 审查修复（origin 3.0.10 上游代码自带，非 sync 覆盖产物）——
   ①`styles/layout.css.ts` 两条 `_frame` 规则由后代锚
   `[data-mobile-nav="frame"] [data-question-key] [class*="_frame"]` 改为复合锚
@@ -213,6 +250,11 @@ node --check。产物 `client/client.js` 由 esbuild 打包 upstream/ + 适配�
   click 为 no-op，ArrowDown 仍打开；hover swallow 原样保留。
   防回归：`test/mobile-nav.test.js`（顺序契约 ArrowDown→click→arm + 关闭路径不 click +
   fake DOM 行为：synthetic click 到达 native、真实 click 被吞）。
+  **2026-11-10 补记**：上游 v3.3.5 #283 已在同一文件把 `pointerout`/`pointerleave` 也
+  纳入吞名单（宿主 0.2.2-rc.1 的关闭定时器挂在 `onPointerLeave`）。本地 synthetic click
+  保留为第二层兜底：上游堵事件通道，本地在宿主 native onClick 上置 `pinnedRef`；宿主
+  换代只改事件通道时仍有保险。两层共存无重复 toggle（synthetic click 在 open 态只置 pin）。
+  bundle 断言已改为不钉压缩器变量名。
 
 **历史对账基线：v3.2.0 (473a78b)（已被 2026-11-03 的 main @2cf9061 取代，见上一节）。**
 当时相对 v3.1.0 的 14 条补丁：#12

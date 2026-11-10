@@ -126,7 +126,11 @@ test('subagent chip touch：打开路径在 ArrowDown 后补 synthetic click，�
   assert.ok(body.includes('if (!open) trigger.click()'), '只有打开路径补 click；Escape 关闭路径不得点击');
   assert.ok(chipTouch.includes('SWALLOWED_TYPES'), '现有 hover swallow 必须保留');
   assert.ok(chipTouch.includes("document.addEventListener('click', onClick, true)"), '真实 tap click 的 capture 吞噬必须保留');
-  assert.ok(bundle.includes('||c.click()'), 'bundle 必须包含 chip synthetic click（防止只改源码忘了重建产物）');
+  assert.match(
+    bundle,
+    /key:\w+\?"Escape":"ArrowDown"[\s\S]{0,160}\|\|\w+\.click\(\)/,
+    'bundle 必须包含 ArrowDown 之后的开路径 synthetic click（防止只改源码忘了重建产物；压缩器变量名不稳定，不钉具体标识符）',
+  );
 });
 
 test('subagent chip touch（fake DOM）：synthetic click 到达原生 onClick 置 pin，真实 tap click 被吞', async () => {
