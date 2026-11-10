@@ -128,7 +128,7 @@ node --check。产物 `client/client.js` 由 esbuild 打包 upstream/ + 适配�
 - **链路看门狗（3.0.12）**：`mobile-apply.tsx` 新增前台连续 12s 判 down 主动
   `connection.reconnect()`（退避 6/12/24/60s、切前台立即评估）；本地观察器精确触发批
   （`mutation-relevance.mjs`）保留。
-测试：`npm test` = 446 项（441 pass / 5 skip）。新增上游 `mobile-frame-grid` 4 项、
+测试：`npm test` = 447 项（442 pass / 5 skip）。新增上游 `mobile-frame-grid` 4 项、
 `upstream-v335-port` 6 项；本地 `mobile-drawer-host` 已重写为「新 grid 契约 + 旧方案
 不得回流」。**真机媒体条件下仍需复验**（390×844 / pointer:coarse）：会话页、插件页、
 抽屉开合、滑动、页签与谱系 chip。

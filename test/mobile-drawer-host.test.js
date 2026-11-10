@@ -31,6 +31,14 @@ test('旧 grid 方案已退役：0 minmax(0,1fr) 0 与 center 钉 track 2 不得
   );
 });
 
+test('centerCol 语义钉位：嵌套视图也回到 track 1', () => {
+  const at = layout.indexOf('html [data-mobile-nav="frame"] [class*="_centerCol"] {');
+  assert.ok(at > 0, 'centerCol 钉位规则必须存在（插件/设置等嵌套视图靠它回到有宽度的 track 1）');
+  const rule = layout.slice(at, layout.indexOf('}', at));
+  assert.match(rule, /grid-column:\s*1\s*!important/, 'centerCol 必须钉 grid-column 1');
+  assert.match(rule, /grid-row:\s*1\s*!important/, 'centerCol 必须钉 grid-row 1');
+});
+
 test('抽屉规则锚 sidebarCol，不锚 frame 首位；宿主 mask 不参与绘制', () => {
   assert.ok(
     /\[data-mobile-nav="frame"\]\s*>\s*\[data-sidebar-mask\]\s*\{[^}]*display:\s*none\s*!important/.test(layout),
@@ -87,8 +95,9 @@ test('打包产物含 0.2.2 兼容标记（先跑 node client/build.mjs）', () 
     bundle.includes('grid-template-columns: minmax(0, 1fr) 0 0 !important'),
     '产物必须含上游 3.0.11 的三轨模板',
   );
-  assert.ok(
-    bundle.includes('[class*="_centerCol"]'),
-    '产物必须含 centerCol 的语义钉位规则',
-  );
+  const centerAt = bundle.indexOf('html [data-mobile-nav="frame"] [class*="_centerCol"] {');
+  assert.ok(centerAt > 0, '产物必须含 centerCol 的语义钉位规则');
+  const centerRule = bundle.slice(centerAt, bundle.indexOf('}', centerAt));
+  assert.match(centerRule, /grid-column:\s*1\s*!important/, '产物里的 centerCol 必须钉 track 1');
+  assert.match(centerRule, /grid-row:\s*1\s*!important/, '产物里的 centerCol 必须钉 row 1');
 });
