@@ -123,7 +123,7 @@ cp "$DSH_HOME/profiles/web/pnpm-lock.yaml" "$DSH_HOME/profiles/web/pnpm-lock.yam
 ## 四、测试
 
 ```sh
-npm test          # 447 个用例（442 pass / 5 skip）
+npm test          # 448 个用例（443 pass / 5 skip）
 ```
 
 - `test/tunnel-args.test.js` 有 3 条在 Windows 上 **skip**（依赖 POSIX shebang 的隧道参数

@@ -1089,7 +1089,7 @@ export function mobileApply(ctx: ClientContext): void {
   // socket 的 close 事件上重连，而 iOS 主屏 PWA 被冻结、宿主进程重启、隧道抖动都可能
   // 让 close 回调根本不执行，socket 于是「已死但 readyState 仍是 1」——画面停在断线
   // 前那一刻，用户只能手动刷新。
-  // 这条兜底只看链路状态本身：前台且连续 DISCONNECT_STALE_MS 判定为 down，就主动
+  // 这条兜底只看链路状态本身：前台且连续 STALE_MS 判定为 down，就主动
   // connection.reconnect()。退避按 6/12/24/60s 递进且不封顶尝试次数，只要还在前台就
   // 一直试；恢复后立刻归零。后台完全不动作（省电，也不跟宿主自己的退避抢节奏），
   // 切回前台那一刻立即评估一次——冻结回来后往往正是这里救回来的。

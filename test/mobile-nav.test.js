@@ -125,6 +125,14 @@ test('subagent chip touch：打开路径在 ArrowDown 后补 synthetic click，�
   assert.ok(body.indexOf('toggledTrigger = null') < click, 'synthetic click 前必须清掉旧的 swallow target');
   assert.ok(body.includes('if (!open) trigger.click()'), '只有打开路径补 click；Escape 关闭路径不得点击');
   assert.ok(chipTouch.includes('SWALLOWED_TYPES'), '现有 hover swallow 必须保留');
+  for (const type of ['mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'pointerout', 'pointerleave']) {
+    assert.ok(chipTouch.includes(`'${type}'`), `吞名单必须包含 ${type}（上游 #283 的 pointer 通道）`);
+  }
+  assert.match(
+    chipTouch,
+    /for \(const type of SWALLOWED_TYPES\)[\s\S]*?addEventListener\(type, swallowSyntheticHover, true\)/,
+    '吞名单必须真的注册到 document 的 capture 监听（不能只留数组）',
+  );
   assert.ok(chipTouch.includes("document.addEventListener('click', onClick, true)"), '真实 tap click 的 capture 吞噬必须保留');
   assert.match(
     bundle,

@@ -13,6 +13,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const apply = readFileSync(new URL('../client/mobile/mobile-apply.tsx', import.meta.url), 'utf8');
+const layout = readFileSync(new URL('../client/mobile/upstream/styles/layout.css.ts', import.meta.url), 'utf8');
+const misc = readFileSync(new URL('../client/mobile/upstream/styles/misc.css.ts', import.meta.url), 'utf8');
 const bundle = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
 
 test('titleCluster mask 在移动档归零（否则 toggle / 谱系 chip 被裁）', () => {
@@ -36,6 +38,65 @@ test('页签按钮横向外边距归零，保留 top:-10px 的纵向对齐', () 
   assert.ok(
     !/margin:\s*0\s*!important/.test(rule[0]),
     '不得整体归零 margin：宿主 top:-10px 仍参与页签纵向对齐',
+  );
+});
+
+test('上游 3.0.12 顶栏契约：页签 6px、⋯ 恢复、失效页首规则删除', () => {
+  assert.match(
+    layout,
+    /\[data-conversation-tabs\]\[role="tablist"\]\s*>\s*button\[role="tab"\]\s*\{[^}]*margin-left:\s*0\s*!important[^}]*margin-right:\s*0\s*!important/,
+    '页签横向负 margin 必须归零',
+  );
+  assert.match(
+    layout,
+    /\[data-conversation-tabs\]\[role="tablist"\]\s*\{[^}]*gap:\s*6px\s*!important/,
+    '页签间距必须为 6px',
+  );
+  assert.match(
+    layout,
+    /\[data-mobile-nav="frame"\]\s*\[data-phase\]\s*header:has\(\[class\*="_headerLeading"\]\)\s*\[role="tablist"\]\s*\{[^}]*flex:\s*1 1 auto\s*!important[^}]*min-width:\s*0\s*!important/,
+    'tablist 必须可收缩（flex:1 1 auto + min-width:0），给 ⋯ 让位',
+  );
+  assert.match(
+    misc,
+    /\[data-mobile-nav="frame"\]\s*\[data-phase\]\s*header:has\(\[class\*="_headerLeading"\]\)\s*\[class\*="viewsMoreAnchor"\]\s*\{[^}]*flex:\s*0 0 auto\s*!important/,
+    '「更多视图」⋯ 必须恢复为常驻 flex 项',
+  );
+  assert.ok(
+    !/\[data-mobile-nav="frame"\]\s*\[data-phase\]\s*header:has\(\[class\*="_headerLeading"\]\)\s*button\[class\*="viewsMore"\][^}]*display:\s*none/.test(misc),
+    '手机档不得再隐藏「更多视图」按钮（上游 #276）',
+  );
+  assert.ok(
+    !/section\[data-plugin-panel\]\s*>\s*\[class\*="_pageHead"\]\s*\{/.test(layout),
+    '失效的页首直接子元素规则必须删除（上游 #274）',
+  );
+  assert.match(
+    bundle,
+    /\[data-conversation-tabs\]\[role="tablist"\]\s*>\s*button\[role="tab"\]\s*\{[^}]*margin-left:\s*0\s*!important/,
+    '产物必须含页签 margin 归零',
+  );
+  assert.match(
+    bundle,
+    /\[data-conversation-tabs\]\[role="tablist"\]\s*\{[^}]*gap:\s*6px\s*!important/,
+    '产物必须含页签 6px 间距（锚在 tablist 规则上，避免被别的 gap 规则蒙混）',
+  );
+  assert.ok(
+    !/header:has\(\[class\*="_headerLeading"\]\)\s*button\[class\*="viewsMore"\][^}]*display:\s*none/.test(bundle),
+    '产物不得含手机档隐藏「更多视图」按钮的规则',
+  );
+  assert.match(
+    bundle,
+    /\[data-mobile-nav="frame"\]\s*\[data-phase\]\s*header:has\(\[class\*="_headerLeading"\]\)\s*\[role="tablist"\]\s*\{[^}]*flex:\s*1 1 auto\s*!important/,
+    '产物必须含 tablist 可收缩规则',
+  );
+  assert.match(
+    bundle,
+    /\[class\*="viewsMoreAnchor"\]\s*\{[^}]*flex:\s*0 0 auto\s*!important/,
+    '产物必须含「更多视图」⋯ 的常驻规则',
+  );
+  assert.ok(
+    !bundle.includes('section[data-plugin-panel] > [class*="_pageHead"] {'),
+    '产物不得含已删除的页首直接子元素规则',
   );
 });
 

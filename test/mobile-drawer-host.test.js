@@ -26,7 +26,7 @@ test('旧 grid 方案已退役：0 minmax(0,1fr) 0 与 center 钉 track 2 不得
     '模板不得回到 0 minmax(0,1fr) 0（上游 3.0.11 已改为 minmax(0,1fr) 0 0）',
   );
   assert.ok(
-    !/\[class\*="centerCol"\]\s*\{[^}]*grid-column:\s*2\s*!important/.test(layout),
+    !/\[class\*="_?centerCol"\]\s*\{[^}]*grid-column:\s*2\s*!important/.test(layout),
     'centerCol 不得再钉 grid-column 2（新方案钉 track 1）',
   );
 });
