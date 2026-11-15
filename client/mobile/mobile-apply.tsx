@@ -161,6 +161,61 @@ const POCKET_EXTRA_CSS = `/* pocket 控件/门控样式：刻意不加媒体查�
     margin-right: 0 !important;
   }
 
+  /* ---------- 手机会话头显示全部已安装视图页签（2026-11-15） ----------
+     宿主 ConversationSession 按行宽折叠页签：
+       visibleViewLimit = max(1, floor((row.clientWidth - 48) / 120))
+     即每 120px 容纳一个页签。真机粗指针 390×844 实测该行约 374px（窄设备可到 342px）→ 2 个，
+     其余 3 个（共 5 个）被塞进「更多会话视图」菜单；桌面 952px → 5 个。
+     目标只是手机布局与桌面一致，所以用纯 CSS 把宿主公式喂到 5：
+     min-width: 660px（5×120+48=648，660 留 12px 舍入余量）。
+     为什么必须用 min-width 而不是给 tablist 写 flex:0 0 auto：
+     上游 layout.css 的 [role="tablist"] { flex:1 1 auto !important } 特异性
+     更高，会把 flex 覆盖压掉、并把「更多视图」⋯ 推出屏幕（真机 x≈986）。
+     min-width 改的是宿主测量用的 row 宽度（不是被 flex 分配的子项），
+     上游没有同属性规则竞争，公式稳定得到 5。
+     row 被撑到 660 后必须由 header 裁掉溢出（否则页面 scrollWidth 跟着涨）；
+     tablist 再用 max-width 收回可视宽度并自主横向滚动，⋯ 才留在屏幕内。
+     660 是布局宽度而非可视宽度：tablist 的 max-width 才是可视区，
+     手机因此只显示 5 个，不会把第 6/7 个渲染出来。
+     注：溢出裁剪优先 overflow-x:clip + overflow-y:visible——clip 允许另一轴
+     保持 visible，不会像 hidden 那样把底部 -2px 的谱系 chip 裁掉 1px；
+     不支持 clip 的浏览器退回 hidden（只损失那 1px，不丢功能）。 */
+  body[data-dsh-pocket-layout="mobile"] [data-mobile-nav="frame"] [data-phase] header:has([data-conversation-tabs]) {
+    overflow: hidden !important;
+  }
+  @supports (overflow: clip) {
+    body[data-dsh-pocket-layout="mobile"] [data-mobile-nav="frame"] [data-phase] header:has([data-conversation-tabs]) {
+      overflow-x: clip !important;
+      overflow-y: visible !important;
+    }
+  }
+  /* 宿主用 row 宽度算 visibleViewLimit；把 row 抬到 660 = 5 个页签 + 48 余量。 */
+  body[data-dsh-pocket-layout="mobile"] [data-slot="conversation.session.header"] > div:has(> [data-conversation-tabs]) {
+    min-width: 660px !important;
+  }
+  /* 页签行本体：660 的 row 不能直接当可视宽度。max-width 收回「视口减给 ⋯
+     的 66px」（⋯ 按钮 22 + 左右边距/间隙），超出部分由 tablist 自己横滚；
+     flex-wrap:nowrap 防止极窄宽度下宿主把页签折成两行。 */
+  body[data-dsh-pocket-layout="mobile"] [data-slot="conversation.session.header"] > div:has(> [data-conversation-tabs]) > [data-conversation-tabs] {
+    max-width: calc(100vw - 66px) !important;
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    touch-action: pan-x;
+    scrollbar-width: none;
+  }
+  body[data-dsh-pocket-layout="mobile"] [data-slot="conversation.session.header"] > div:has(> [data-conversation-tabs]) > [data-conversation-tabs]::-webkit-scrollbar {
+    display: none;
+  }
+  /* 上游谱系 chip 与「更多视图」⋯ 都钉在 header 右缘：⋯ 占 8..30（22 宽），
+     chip 的 right:8 会整块盖住它（chip z-index 3、⋯ 在下面点不到）。
+     上游现行规则按哈希类 [class*="ZKlsPq_root"] 命中，但宿主已给 chip 根
+     挂稳定属性 data-subagent-action；这里用它 + :not(_switcherRoot) 复刻
+     同一让位（34 = 8 + 22 + 4），并加 :has([data-conversation-tabs]) 只在
+     会话头页签行存在时生效，切换器变体保持可缩、不参与。 */
+  html body[data-dsh-pocket-layout="mobile"] [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]):has([class*="viewsMoreAnchor"]):has([data-conversation-tabs]) [data-subagent-action]:not([class*="_switcherRoot"]) {
+    right: 34px !important;
+  }
+
   /* ---------- 移动端独立字号（2026-10-18 用户要求：手机调字号不影响桌面） ----------
      宿主把「字号大小」写在 body 的 --dsh-content-font-size 上，delta / secondary /
      markdown 字号 token 等派生值全部由它 calc。这里只在「手机布局 + 用户选了独立

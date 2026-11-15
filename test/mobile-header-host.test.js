@@ -115,3 +115,69 @@ test('打包产物含 0.2.2 顶栏兼容规则（先跑 node client/build.mjs）
   );
   assert.ok(tabRule, '产物里的页签规则必须同时含横向 margin 归零');
 });
+
+// 2026-11-15：手机会话头默认按宿主 120px/tab 公式只显示 2 个页签（总 5 个）。
+// 目标是在 pocket 适配层用纯 CSS 把 row 喂到 5，不新增 JS 观测器、不改 upstream。
+test('手机会话头以纯 CSS 显示全部 5 个已安装视图页签', () => {
+  assert.match(
+    apply,
+    /body\[data-dsh-pocket-layout="mobile"\] \[data-mobile-nav="frame"\] \[data-phase\] header:has\(\[data-conversation-tabs\]\)\s*\{\s*overflow:\s*hidden\s*!important/,
+    '必须由 body 门控裁掉被 660px row 撑出的 header 溢出',
+  );
+  assert.match(
+    apply,
+    /@supports\s*\(overflow:\s*clip\)\s*\{[\s\S]{0,400}?body\[data-dsh-pocket-layout="mobile"\][\s\S]{0,300}?overflow-x:\s*clip\s*!important[\s\S]{0,200}?overflow-y:\s*visible\s*!important/,
+    '支持 clip 时必须保留 overflow-y:visible（谱系 chip 底部不裁 1px）',
+  );
+  assert.match(
+    apply,
+    /body\[data-dsh-pocket-layout="mobile"\] \[data-slot="conversation\.session\.header"\] > div:has\(> \[data-conversation-tabs\]\)\s*\{\s*min-width:\s*(?:660|648)px\s*!important/,
+    'row 的 min-width 必须喂到宿主 120px/tab 公式的 5 档（648~660）',
+  );
+  assert.match(
+    apply,
+    /body\[data-dsh-pocket-layout="mobile"\] \[data-slot="conversation\.session\.header"\] > div:has\(> \[data-conversation-tabs\]\) > \[data-conversation-tabs\]\s*\{[\s\S]{0,400}?max-width:\s*calc\(100vw - 66px\)\s*!important/,
+    'tablist 必须用 max-width 收回可视宽度，⋯ 才留在屏内',
+  );
+  const strip = apply.match(
+    /\[data-slot="conversation\.session\.header"\] > div:has\(> \[data-conversation-tabs\]\) > \[data-conversation-tabs\]\s*\{[\s\S]*?\}/,
+  );
+  assert.ok(strip, '必须有 tablist 本体规则');
+  assert.match(strip[0], /overflow-x:\s*auto\s*!important/, 'tablist 必须自己横向滚动');
+  assert.match(strip[0], /touch-action:\s*pan-x/, 'tablist 横滑必须不被浏览器手势抢走');
+  assert.match(strip[0], /scrollbar-width:\s*none/, 'tablist 不得显示滚动条');
+  assert.match(
+    apply,
+    /html body\[data-dsh-pocket-layout="mobile"\] \[data-mobile-nav="frame"\] \[data-phase\] header:has\(\[class\*="_headerLeading"\]\):has\(\[class\*="viewsMoreAnchor"\]\):has\(\[data-conversation-tabs\]\) \[data-subagent-action\]:not\(\[class\*="_switcherRoot"\]\)\s*\{\s*right:\s*34px\s*!important/,
+    '谱系 chip 必须让出 ⋯ 的 22px + 4px 间隙',
+  );
+});
+
+test('产物含手机会话头全页签 CSS（先跑 npm run build:client）', () => {
+  assert.match(
+    bundle,
+    /header:has\(\[data-conversation-tabs\]\)\s*\{\s*overflow:\s*hidden\s*!important/,
+    '产物必须含 header 溢出裁剪',
+  );
+  assert.match(
+    bundle,
+    /@supports \(overflow: clip\)\s*\{[\s\S]{0,500}?overflow-x:\s*clip\s*!important/,
+    '产物必须含 @supports overflow:clip 覆盖',
+  );
+  assert.match(bundle, /min-width:\s*660px\s*!important/, '产物必须含 row 660px 最小宽度');
+  assert.match(
+    bundle,
+    /max-width:\s*calc\(100vw - 66px\)\s*!important/,
+    '产物必须含 tablist 视口宽度上限',
+  );
+  assert.match(
+    bundle,
+    /\[data-conversation-tabs\]\s*\{[\s\S]{0,300}?touch-action:\s*pan-x[\s\S]{0,200}?scrollbar-width:\s*none/,
+    '产物必须含 tablist 横滑与隐藏滚动条',
+  );
+  assert.match(
+    bundle,
+    /\[data-subagent-action\]:not\(\[class\*="_switcherRoot"\]\)\s*\{\s*right:\s*34px\s*!important/,
+    '产物必须含谱系 chip 的 34px 让位',
+  );
+});
