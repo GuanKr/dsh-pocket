@@ -18,6 +18,7 @@ import * as uiPrimitives from '@deepseek-ai/dsh-client-ui-primitives';
 
 import { POCKET_RPC_CHANNEL, POCKET_ENDPOINTS, MOBILE_RIGHTBAR_ATTRIBUTE, MOBILE_RIGHTBAR_EVENT, MOBILE_PINCH_ZOOM_ATTRIBUTE, MOBILE_PINCH_ZOOM_EVENT, MOBILE_FONT_ATTRIBUTE, MOBILE_FONT_EVENT, MOBILE_FONT_SIZE_VAR, MOBILE_FONT_MIN, MOBILE_FONT_MAX, redactStatus, compareVersions, isSameRepo } from './api.js';
 import { mobileApply } from './mobile/mobile-apply.tsx';
+import { installSessionListRefresh } from './mobile/session-list-refresh.mjs';
 import { NS as POCKET_NS, zh as POCKET_ZH, en as POCKET_EN } from './pocket-locales.js';
 
 const name = 'dsh-pocket';
@@ -1299,6 +1300,10 @@ export function apply(ctx) {
 
   // 移动端适配（dsh-web-mobile 移植）：抽屉布局/触控/安全区，仅窄屏生效
   mobileApply(ctx);
+
+  // 启动快照桥：代理注入脚本后台重拉 session/list 成功后派发事件，
+  // 这里调 ctx.sessions.refresh()，让宿主 mergeOrderedBaseline 把新列表增量并进 UI。
+  ctx.effect(() => installSessionListRefresh(ctx.sessions), 'dsh-pocket: session list warm-start refresh');
 
   const rpcCall = (endpoint, payload, signal) =>
     ctx.connection.rpc.call(POCKET_RPC_CHANNEL, endpoint, payload, signal);

@@ -84,7 +84,7 @@ async function fakeEnvelopeUpstream() {
 }
 
 /** POST /api/session/list，返回解析后的 JSON 与响应头。 */
-function postSessionList(port, payload, acceptEncoding = 'br') {
+function postSessionList(port, payload, acceptEncoding = 'br', extraHeaders = {}) {
   return new Promise((resolve, reject) => {
     const body = Buffer.from(JSON.stringify(payload));
     const req = httpRequest({
@@ -96,6 +96,7 @@ function postSessionList(port, payload, acceptEncoding = 'br') {
         'content-type': 'application/json',
         'content-length': String(body.length),
         'accept-encoding': acceptEncoding,
+        ...extraHeaders,
       },
     }, (res) => {
       const chunks = [];
@@ -168,6 +169,26 @@ test('session/list 瘦身：同一请求体命中缓存（省掉重复的解压/
     // 缓存命中点在响应阶段（上游响应头决定要不要瘦身），所以上游仍被打一次；
     // 省下的是 40MB 的解压 + JSON.parse/stringify + br 重压缩，不是上游往返。
     assert.equal(up.hits.length, 2);
+  } finally {
+    await proxy.close();
+    up.server.close();
+  }
+});
+
+test('session/list 瘦身：x-dsh-pocket-no-slim-cache 旁路不读写代理缓存', async () => {
+  // 启动快照的后台重拉带这个头：命中代理瘦身缓存会再次同步 JSON.stringify +
+  // br 重压缩整包（2s 级），必须绕开缓存读写。响应仍走正常瘦身/压缩链路。
+  const up = await fakeSessionListUpstream();
+  const proxy = await createPocketProxy({ port: 0, host: '127.0.0.1', upstream: { host: '127.0.0.1', port: up.port } });
+  try {
+    const payload = { payload: { marker: 'bypass' } };
+    const headers = { 'x-dsh-pocket-no-slim-cache': '1' };
+    const first = await postSessionList(proxy.port, payload, 'br', headers);
+    const second = await postSessionList(proxy.port, payload, 'br', headers);
+    assert.equal(first.headers['x-dsh-pocket-slim-cache'], undefined);
+    assert.equal(second.headers['x-dsh-pocket-slim-cache'], undefined, '旁路请求不得命中代理缓存');
+    assert.equal(second.json.result.value.items[0].id, 's-bypass');
+    assert.equal(up.hits.length, 2, '旁路请求各打一次上游');
   } finally {
     await proxy.close();
     up.server.close();

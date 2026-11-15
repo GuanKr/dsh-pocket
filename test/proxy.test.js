@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { gzipSync, brotliDecompressSync } from 'node:zlib';
 import { WebSocket, WebSocketServer } from 'ws';
 
-import { createPocketProxy, createHandshakeTracker, classifyHost, DEFAULT_INJECT, SW_SCRIPT, SW_SCRIPT_PATH, SW_REGISTER_SCRIPT, HASHED_ASSET_RE } from '../lib/proxy.mjs';
+import { createPocketProxy, createHandshakeTracker, classifyHost, cacheScopeFor, DEFAULT_INJECT, SW_SCRIPT, SW_SCRIPT_PATH, SW_REGISTER_SCRIPT, HASHED_ASSET_RE } from '../lib/proxy.mjs';
 
 /** 构造一个带掩码的 WS 文本帧（浏览器在握手后立即发的首帧，会进 upgrade 的 head）。 */
 function maskedTextFrame(text) {
@@ -1644,6 +1644,56 @@ test('隐私：?token=<PIN> 命中后明文 PIN 不再进上游请求行 / Refer
     for (const line of logs) {
       assert.ok(!line.includes(PIN), `访问日志不得出现明文 PIN（实得：${line}）`);
     }
+  } finally {
+    await proxy.close();
+    await new Promise((r) => up.close(r));
+  }
+});
+
+test('启动快照 scope：按凭据/入口派生稳定哈希，不泄露明文', () => {
+  const scopeLan = cacheScopeFor('dsh_pocket_token=PIN-secret-value', 'session-key-1', 'lan');
+  assert.match(scopeLan, /^[0-9a-f]{16}$/, '只输出 16 位十六进制');
+  assert.ok(!scopeLan.includes('PIN-secret-value'), '不泄露 cookie/PIN 明文');
+  assert.ok(!scopeLan.includes('session-key-1'), '不泄露 sessionKey 明文');
+  assert.equal(
+    cacheScopeFor('other=1; dsh_pocket_token=PIN-secret-value', 'session-key-1', 'lan'),
+    scopeLan,
+    'cookie 顺序不影响结果',
+  );
+  assert.notEqual(cacheScopeFor('dsh_pocket_token=PIN-secret-value', 'session-key-1', 'public'), scopeLan, '入口分级参与哈希');
+  assert.equal(
+    cacheScopeFor('dsh_pocket_token=PIN-secret-value', 'session-key-2', 'lan'),
+    scopeLan,
+    '有 cookie 时 sessionKey 已绑定在 cookie 值里（cookie = sha256(PIN:sessionKey)），不重复参与',
+  );
+  const bySession = cacheScopeFor('', 'session-key-1', 'lan');
+  assert.match(bySession, /^[0-9a-f]{16}$/, '无 cookie 时用 sessionKey 派生');
+  assert.notEqual(bySession, cacheScopeFor('', 'session-key-2', 'lan'));
+  assert.equal(cacheScopeFor('', '', ''), 'default', '无凭据无入口回落 default');
+});
+
+test('启动快照：HTML 注入最前面带 scope 片段（先于 boot cache 脚本）', async () => {
+  const up = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end('<!doctype html><html><head></head><body>page</body></html>');
+  });
+  await new Promise((r) => up.listen(0, '127.0.0.1', r));
+  const proxy = await createPocketProxy({
+    port: 0, host: '127.0.0.1', upstream: { host: '127.0.0.1', port: up.address().port },
+    injectHtml: DEFAULT_INJECT,
+  });
+  try {
+    const cookie = 'dsh_pocket_token=PIN-secret-value';
+    const res = await getWithHost(proxy.port, '192.168.1.100:3081', { cookie, accept: 'text/html' });
+    const expected = cacheScopeFor(cookie, null, 'lan');
+    const scopeMark = `<script data-dsh-pocket-cache-scope="1">window.__dshPocketCacheScope="${expected}";</script>`;
+    assert.ok(res.body.includes(scopeMark), 'scope 片段带按请求派生的哈希');
+    assert.ok(res.body.includes('data-dsh-pocket-boot-cache="1"'), '快照脚本同时注入');
+    assert.ok(
+      res.body.indexOf('data-dsh-pocket-cache-scope="1"') < res.body.indexOf('data-dsh-pocket-boot-cache="1"'),
+      'scope 必须在快照脚本之前执行',
+    );
+    assert.ok(!res.body.includes('PIN-secret-value'), '注入 HTML 不含 PIN 明文');
   } finally {
     await proxy.close();
     await new Promise((r) => up.close(r));
