@@ -1,6 +1,108 @@
-> 说明：本文件同步自 origin/main，以下版本条目中的发布信息与测试数为上游原文；本 fork 的本地
-> 验证口径以 AGENTS.md / `npm test` 为准（当前 3.0.12-local.1，全量用例数见 AGENTS.md）。
+## 4.0.1-local.1 (2026-11-18)
 
+> 本 fork 同步上游 v4.0.1，并保留免账号 Quick Tunnel、首屏快照缓存、手机会话头全页签与独立 CLI。
+
+### Sync & Merge
+
+* **同步 `origin/main` 至 4.0.1：** 采用 squash-merge 吸收 v4 的扫码免密配对、持久设备凭证、Named Tunnel Supervisor、Worker 会话列表瘦身与双分包架构；本地 41 个提交中的等价修复（ICS 网卡排除、hostPid 孤儿清扫、PIN 原子写、代理代际隔离等）与上游 v4 实现逐项比对，保留实现更完整的一方。
+* **冲突取舍：** v4 内置的会话删除菜单与宿主兼容逻辑取代本地 `session-menu-slot` / `mutation-relevance` 补丁，删除对应重复测试与资源；本地 `lib/tunnel.mjs` 的跨进程下载、原子发布与缓存功能探测优先于上游简化实现。
+* **恢复 Quick Tunnel：** 在 v4 Supervisor 上重新接入随机域名模式（默认），设置页增加 Quick/Named 切换；Quick 每次开启/自愈轮换地址与 PIN，Named 保持固定域名。
+* **保留本地增强：** 首屏会话列表快照缓存、手机会话头显示全部视图页签、独立 CLI（`bin/dsh-pocket.mjs`）、Windows 控制台窗口隐藏、cloudflared 缓存功能探测。
+* **安全语义：** Quick 公网 PIN 标记为 `ephemeral`（不写入密码管理器），Named/自定义 PIN 为 `persistent`；自愈与重启恢复按上次模式进行。
+* **合并审查加固：** 启动阶段切换隧道模式会先取消旧启动再按新配置重启；自动恢复跳过仍存活宿主实例的 marker；恢复出厂同步清除自动恢复标记；`?token=` 首访的快照 scope 与后续 cookie 对齐；Quick 不再显示 Named 专用端口告警；兼容旧隧道桩返回 URL 字符串。
+
+### Tests & Docs
+
+* 更新隧道/设置/认证/挂载测试以覆盖 Quick 默认、Named 兼容与自动恢复模式匹配；新增页签 CSS 契约与会话列表缓存旁路回归。
+* README（中/英）、AGENTS.md、PORTING.md 补充 fork 安装方式与 Quick Tunnel 说明。
+
+## [4.0.1](https://github.com/daha1216/dsh-pocket/compare/v4.0.0...v4.0.1) (2026-11-18)
+
+> v4.0.0 全量发布后经多视角终局安全与双代际客户端深度审查完成的 6 项加固补丁。
+
+### Security & Stability
+
+* **auth (`lib/auth/device-store.mjs`):** 将 `generation` 代际计数器、`flushTimer`、`flushPromise` 与 `unlinked` 迁入文件级共享缓存，为同步/异步 `.bak` 容灾备份生成唯一文件名；同步撤销/签发设备立即递增值代并取消挂起异步刷盘，若异步写盘期间发生并发变更则在写完后自动按最新代际重刷落盘，彻底消除已撤销设备在异步写盘竞争下重启复活的隐患。
+* **proxy (`lib/proxy/upgrade.mjs`):** WebSocket 升级握手同步拦截 `channel-mismatch` 跨通道设备 Cookie（直接返回 `401 Unauthorized`，杜绝局域网设备凭证在相同自定义密码配置下经 `authCheck` 回落透传公网隧道），并在转发上游路径前通过 `stripPairParam` 彻底剥离 `?pair=` 参数。
+* **rpc (`lib/web-rpc.js`):** 将 `fileRead` 的 `fs.realpath`（含悬空符号链接 `readlink`）、敏感凭据路径检查与工作区根目录边界校验全部前移至 `fs.stat(real)` 之前，闭合工作区外符号链接的存在性/目录类型/超大体积探测侧信道；同时修正 `pin.setCustom` 清空自定义密码（`value: ''`）时准确返回 `custom: false`。
+
+### Bug Fixes & Maintenance
+
+* **settings-ui (`client/settings/use-settings.ts`, `client/settings/AdvancedSection.tsx`):** DSH `0.2.2-rc.2+` 已通过 `meta.stylesheets` 托管渲染样式时不再重复注入未清理的 `#dshp-settings-css` `<style>` 标签，并复用入口持有的兜底样式避免关闭/卸载泄漏；设置页脚「更新方法」链接由失效的 `#-怎么用` 修正为 `#-快速开始`。
+* **mobile & loader (`client/mobile/mobile-apply.tsx`, `client/index.tsx`):** 移动端激活层补齐与入口门控一致的 `dsh-mobile-nav-layout` 旧配置兼容回退；`client/index.tsx` 对 `importMobileChunk` 拉取失败或缺失导出支持重置状态并重挂监听器重试，同时强化异步 Cordis 环境下 `safeEffect`、`inject` 与 `slots.inject` 的一次性清理防重入保护。
+* **docs & hygiene (`CHANGELOG.md`, `.gitattributes`, `scripts/`):** 将 `CHANGELOG.md` 中 5 处失效相对路径 `./docs/security-audit-2026-10-27.md` 修复为 `v3.1.0` 永久 GitHub 归档链接；删除废弃图标脚本 `scripts/make-icon.py`，并在 `.gitattributes` 补齐 `client/mobile/*.{ts,tsx}` 的 `eol=lf` 约束。
+
+## [4.0.0](https://github.com/daha1216/dsh-pocket/compare/v3.1.0...v4.0.0) (2026-11-18)
+
+> 全面迈入独立演进的 v4.0 架构：一步扫码免密配对、跨重启持久设备凭证与单台实时断流吊销、Named Tunnel 守护自愈与环境预检、64 MiB Worker 异步会话瘦身、桌面零开销双分包，以及对齐 DSH 官方 R20/0.5px 设计系统的 TSX 设置页与移动端代码预览抽屉。
+
+### ⚠ BREAKING CHANGES
+
+* **收敛为单一宿主 UI 移动入口并退役过渡模块：** 移除手机端独立轻量视图（`/__dsh-pocket/lite` 及 `lib/lite/**`）与本地使用探针（`lib/probe.mjs`、`client/mobile/probe-core.mjs`、`scripts/probe-report.mjs` 及 `probe.*` RPC 端点），集中精力打磨宿主桌面界面的移动端深度适配体验。
+* **退役上游快照与补丁队列机制：** 移除 `vendor/dsh-web-mobile`、`patches/` 与 `upstream:*` 构建期打补丁脚本；`client/mobile/**` 正式转为第一公民化的 TypeScript/TSX 源码自主维护（完整保留 `mexiaosqwq/dsh-web-mobile` MIT 版权归属声明于 `NOTICE.md` 与 `client/mobile/LICENSE.dsh-web-mobile`）。
+* **DSH `0.2.2+` 双代宿主与客户端全面兼容：** 宿主侧同时支持 `webserver/entry-url` 同步事件令牌捕获与 `auth: 'required'` + `Peer` 路由准入，客户端同时支持 `window.__ModuleLoader__.load` 的 `meta.stylesheets` 样式托管与 `require.async` 懒加载分包，并完整保留对 DSH `0.2.0–0.2.1` 的向下兼容回退。
+
+### Security & Authentication
+
+* **扫码免输密一步直连（`?pair=<ticket>`）：** 本机设置页自动签发 90 秒有效期的 128-bit CSPRNG 一次性配对票据（到期前 10 秒自动平滑续期），手机相机扫码即完成配对并签发持久凭证，全程免输密码、免电脑二次点击确认，单次核销即焚。
+* **跨重启持久登录与设备级独立管理（`lib/auth/device-store.mjs`）：** 扫码或备用密码登录均签发 1 年期 `HttpOnly` 设备凭证 Cookie（`dsh_pocket_device`），磁盘 `$DSH_HOME/dsh-pocket/devices.json` 仅持久化 `sha256` 密钥哈希并以 `crypto.timingSafeEqual` 恒定时间校验，配合持久化 `cookie-secret` 实现 `dsh web` 重启与升级后手机免重新登录。
+* **严格通道隔离与活跃 WebSocket 即时吊销：** `局域网` 与 `公网` 配对票据及设备凭证严格单向隔离（局域网授权设备绝不可访问公网隧道）；升级握手追踪每台设备的实时 Socket，设置页点击单台「移除」或「全部移除」时立即调用 `socket.destroy()` 毫秒级切断连接；轮换备用密码时仅精准吊销该通道以密码登录的会话，保留扫码配对设备。
+* **全链路敏感参数脱敏：** `?pair=` 与 `?token=` 在兑换后立即 `302` 剥离，并同步清洗转发 URL、`Referer` 请求头与访问日志。
+
+### Availability & Diagnostics
+
+* **Named Tunnel Supervisor 自动自愈与熔断：** `lib/service.mjs` 内置命名隧道守护器，`cloudflared` 意外退出时进入 `reconnecting` 状态并按 `[2s, 5s, 15s, 30s, 60s]`（±10% 抖动）指数退避自动重连；遇到 Token 鉴权错误或连续快速退出时触发熔断进入 `error` 状态，手动停止隧道立即取消待定重试。
+* **主动环境预检（`lib/preflight.mjs`）：** 自动检测活跃的 Clash / Mihomo / sing-box / v2ray 等 TUN 虚拟网卡、Shell 代理环境变量及本地代理端口偏移，在设置页公网面板提前给出可操作的排障提示与本地目标服务地址一键复制。
+* **零 I/O 鉴权心跳端点（`/__dsh-pocket/ping`）：** 在访问控制栅栏之后提供 `< 0.2ms` 的 `204 No Content` 探活响应，既消除移动端链路看门狗对重型 `pocket.status` RPC 的轮询开销，又能让被吊销设备第一时间感知 `401` 断权。
+
+### Performance
+
+* **64 MiB `worker_threads` 异步会话列表瘦身（`lib/proxy/slim-worker.mjs`）：** 将 `SESSION_LIST_SLIM_MAX` 从 16 MiB 提升至 64 MiB（覆盖 2,800+ 会话重度用户），并将解压、`JSON.parse`、字段裁剪与 Brotli/Gzip 重压缩全部卸载至带 `.unref()` 的复用 Worker 线程，彻底消除宿主事件循环阻塞。
+* **`< 1ms` 瘦身缓存命中组装：** 缓存条目按 `"rpcId":` 切分为 `prefixBuf` + `suffixBuf` 并采用异步压缩，修复此前缓存命中仍同步重跑多 MB `JSON.stringify` + `brotliCompressSync` 导致的 CPU 尖峰。
+* **无锁异步配置存储（`lib/settings.mjs`）：** 移除阻塞主线程的 `Atomics.wait` 自旋休眠，改为按 `DSH_HOME` 隔离的 `O(1)` 内存快照读取 + 后台串行原子落盘（`tmp` + `rename` + `.bak` 兜底）。
+* **双分包桌面零开销懒加载（`client.js` + `client.mobile.js`）：** 纯桌面宽屏环境不加载移动端适配分包，仅在窄屏、触屏设备或窗口缩窄时按需动态拉取 `client.mobile.js`；移动端启动期将 3 次独立 `pocket.status` 合并为单次调用，并移除「回到底部」胶囊的 `1200ms` 轮询定时器。
+
+### UI & UX
+
+* **官方 DSH R20/0.5px 设计系统设置页重构（`client/settings/*.tsx`）：** 完全移除 `@deepseek-ai/dsh-client-ui-primitives` 运行时依赖，采用自有可访问原语与内联矢量图标重写为四大渐进披露分区（双通道连接中枢、已授权设备管理、手机端显示偏好、可折叠高级选项与维护），严格遵循 R8/R12/R16/R20/R28 圆角阶梯、`0.5px` 细描边、`corner-shape: round`、粗指针 `16px` 输入防缩放下限与独立叶子计时器 `<ElapsedTimer />`。
+* **移动端工作区代码文件底部预览抽屉（`file-preview-sheet.ts`）：** 点击会话中的文件路径直接滑出带行号的代码预览面板（支持 128 KB 截断保护、全文一键复制、二进制识别，接入 `panel-stack.ts` 支持 `Escape` 与系统返回键关闭）。
+* **折叠屏与 iPad `auto` 模式动态切换修复：** 修复 `auto` 模式下宽屏启动提前返回导致折叠/分屏后无法激活移动布局及平板快捷设置失效的问题。
+* **现代化深浅色双语代理页面与插件商店资产：** 重写 `lib/proxy/pages.mjs`（自动跟随系统深色模式与 `Accept-Language`，右上角单按钮切换中英）；新增纯矢量 `assets/icon.svg`、`docs/preview.svg`（640×300 无文本纯图形）与 `docs/DETAIL*.md`。
+
+## [3.1.0](https://github.com/daha1216/dsh-pocket/compare/v3.0.12...v3.1.0) (2026-11-17)
+
+> 按终局评审做完 Phase 0 止血与 Phase 1 五项重构，并补上手机端轻量视图（路线 A）、使用探针与三处真机故障修复。
+
+### Features
+
+* **lite:** 手机端轻量视图 `GET /__dsh-pocket/lite`：由代理直出四个静态文件（index.html / app.css / app.js / manifest.webmanifest，进程内缓存按 mtime 失效），不加载宿主界面——线上宿主页带 225 个 `style[data-plugin]`、约 1.1 MB CSS，轻量视图只做「看会话、发消息、批审批」三件事，弱网和旧手机快得多，也能加到主屏幕（独立 manifest 与 theme-color）。数据走宿主自己的 `/api/session/list`、`session/messages`、`session/send`，审批走 `remote.mux` 的 `$events`，两边读写同一份会话；页面直出前代理先用 `GET /?token=…` 替浏览器换好宿主 cookie，所以手机上首屏没有二次跳转、token 也不留在地址栏。宿主界面仍是默认入口，轻量视图里和断线横幅里都有回主界面的入口
+* **probe:** 使用探针（默认关）：`client/mobile/probe-core.mjs` 采集页面停留、点击区域、断线恢复耗时、锚点缺失与设备环境，宿主侧 `lib/probe.mjs` 用字段白名单 `normalizePacket` 重建后落盘 `$DSH_HOME/dsh-pocket/probe.jsonl`，8 MB 轮转、每分钟最多 60 包、两包间隔 ≥500ms，不联网也不含消息内容；`node scripts/probe-report.mjs --days 7` 出人读周报并给出「轻量视图 / 宿主 UI」判定。因为评审已直接定下路线 A，探针默认关闭，公开 fork 不默认采集，需要数据时在设置里打开
+* **settings:** 缓存统一 36 MiB 预算（各类响应共享同一份配额，不再各自为政）并在设置页加「清缓存」；同时收掉 6 处体验断点：断线横幅、首访引导、登录页说明、局域网调试提示、回底胶囊、键盘动画期取消过渡
+
+### Bug Fixes
+
+* **mobile:** 左上角抽屉开关看不见——宿主给标题簇 `class*="_titleCluster"` 挂了 `mask-image: linear-gradient(to left, transparent calc(.3 * var(--title-cluster-fade)), #000 var(--title-cluster-fade))`（实测 `--title-cluster-fade` 为 20px），而 mask 盒只覆盖元素自身 border box；插件把 toggle 绝对定位在 header 的 `left: 8px`，整颗落在簇盒外被擦成透明（`elementFromPoint(22,12)` 只拿到标题行，按钮既画不出也点不到，但 `display: flex`、`visibility: visible`、`opacity: 1` 一切正常，所以按位置和层级怎么查都查不出来）。手机档把标题簇的 mask 关掉（`-webkit-mask-image: none !important; mask-image: none !important`），按钮恢复绘制与命中，顺带修好同排文件夹按钮右缘被渐隐咬淡
+* **mobile:** 断线重连风暴，页面反复跳——插件链路看门狗在宿主自报断线时立刻 `connection.reconnect()`，与宿主自己的退避重连抢跑：实测 3 轮「断网 4 秒 / 恢复 7 秒」共建了 9 条 WebSocket（每轮 3 条），恢复时间被拖到 7 秒以上，页面每轮重建一次。改成只对「静默死」（快照说 up 但两次探活都失败）强制重连，宿主自报断线时等 15 秒才补一次；复测同样 3 轮只剩 1+3 条 socket
+* **mobile:** 冷启动误报断线——首次连接成功前 `generation` 本来就是 undefined，判断被当成 down，页面还在「Loading plugins…」时就弹红条并抢跑 reconnect。改为首次连上之前一律不算断线，只保留 30 秒「一直连不上」的安全网；复测冷启动 0 条横幅，横幅本身也加了 1200ms 宽限与 3 秒绿条门槛，短抖动不再闪
+* **lite:** 列表轮询把弱网拖死——宿主 `session/list` 没有分页参数（limit / maxSessions / projections 全被忽略），本机 2856 个会话一次 16.7 MiB JSON、2.2–4.2 秒，而轻量视图每 5 秒重拉一次且没有单飞保护。改为 localStorage 先渲染缓存、请求单飞、会话数 ≥400 时轮询降到 30 秒；页面资源改为按文件 mtime 失效，改 CSS/JS 不再需要重启宿主
+
+### 重构与维护
+
+* **upstream:** `client/mobile/upstream/` 不再是「没人知道改了哪」的手改 fork：源换成 `vendor/dsh-web-mobile/`（git archive v3.2.3 = 91b328c 的 72 个文件快照 + 逐文件 sha256 清单），构建期套三条变换（T0 换行归一化、T1 命名空间改名、T2 stats 选择器让位），本地补丁固化进 `patches/`（40 个补丁，+1246/−1326）并带 MANIFEST 与哈希校验；`npm run upstream:check|apply|regen|bump` 取代原先硬编码落点的私人同步脚本。`client/mobile/PORTING.md` 重写，补上补丁 ↔ 历史台账 #1…#17 的对照；`.gitattributes` 钉住 LF，新 clone 直接 `upstream:check` 就 OK
+* **proxy:** `lib/proxy.mjs` 从 2454 行降到 390 行，按职责拆成 `lib/proxy/` 下 13 个模块（auth / auth-flow / cache / handshake / hosts / html-inject / inject / pages / response-encode / response-gate / slim-response / upgrade / ws），27 个公开导出一个没变，调用方无需改动
+* **settings:** `client/index.jsx` 从 1253 行降到 142 行，拆出 `client/settings/` 下 `use-settings.js`（20 个状态 + 7 个 ref 的数据层，`useSettings()` 单一数据源，10 秒轮询只在页面可见时跑）、`sections.jsx`（连接 / 偏好 / 维护 / 弹窗四个分区的纯渲染函数）、`ui.jsx`、`util.js`、`styles.js`；七个源码断言测试改用 `test/helpers/settings-source.js` 拼源码，断言口径不变
+* **mobile:** Phase 1 ④ 收敛键盘与 Escape 归属：4 个 focus / keyboard guard 合成一个 `focus-domain`（唯一 `installMobileEffect`、单影子槽、单窗口、按下事件统一分发，composer 长按粘贴的关闭判据抽成纯逻辑 `core/focus-press.ts`）；3 个抽屉 effect 的 Escape 收归 `platform/panel-stack.ts`，优先级固定为「宿主 `aria-modal` 弹窗 > 插件可关闭层 > 抽屉」，一次 Esc 只关一层
+* **phase 0:** 删死路径（CLI 独立模式、`installComposerKeyboardLift`、aionui 兼容层，CSS 6907 → 6633 行）；新增锚点契约测试把 170 个锚点（118 host / 25 legacy / 27 external）钉在 `client/mobile/anchors.ts`；更新检查不再探测 npm registry、也不代用户跑更新；断线恢复从约 12 秒降到约 2.9 秒
+
+### 测试
+
+* 全量 468 项（466 通过 / 2 跳过）。新增 `anchors-contract`、`upstream-transform`、`upstream-provenance`、`focus-domain`、`drawer-panel-stack`、`lite-view`、`probe-store`、`mobile-nav` 等测试；CI 继续校验 `client/client.js` 必须与源码同步构建
+
+### 升级提示
+
+* 轻量视图与使用探针都是新增入口，宿主界面不变，探针默认关闭；重跑一次 `dsh plugin --profile web add github:daha1216/dsh-pocket -w` 即可升级
+* 设置页改成四个分区（连接 / 偏好 / 维护 / 弹窗），条目名称未变但位置有移动
+* `client/mobile/upstream/` 现在是生成物：要改手机界面行为，请改 `patches/` 里的补丁或上游镜像之外的效果层，然后 `npm run upstream:regen`（细节见 `client/mobile/PORTING.md`）
 ## [3.0.12](https://github.com/daha1216/dsh-pocket/compare/v3.0.11...v3.0.12) (2026-11-09)
 
 > 修三个手机端故障：页签文字互相压住、滑开侧栏又自动收回、宿主静默断线后不自愈。
@@ -82,7 +184,7 @@
 
 ## [3.0.8](https://github.com/daha1216/dsh-pocket/compare/v3.0.7...v3.0.8) (2026-10-27)
 
-> 第六轮对抗验证（CLI/更新链路、并发与内存生命周期）后的补丁，完整记录见 [docs/security-audit-2026-10-27.md](./docs/security-audit-2026-10-27.md)。
+> 第六轮对抗验证（CLI/更新链路、并发与内存生命周期）后的补丁，完整记录见 [docs/security-audit-2026-10-27.md](https://github.com/daha1216/dsh-pocket/blob/v3.1.0/docs/security-audit-2026-10-27.md)。
 
 ### Security
 
@@ -105,7 +207,7 @@
 
 ## [3.0.7](https://github.com/daha1216/dsh-pocket/compare/v3.0.6...v3.0.7) (2026-10-27)
 
-> 第五轮对抗验证（proxy 安全回归，48b5ea9 → 9af15ca）后的补丁，完整记录见 [docs/security-audit-2026-10-27.md](./docs/security-audit-2026-10-27.md)。
+> 第五轮对抗验证（proxy 安全回归，48b5ea9 → 9af15ca）后的补丁，完整记录见 [docs/security-audit-2026-10-27.md](https://github.com/daha1216/dsh-pocket/blob/v3.1.0/docs/security-audit-2026-10-27.md)。
 
 ### Security
 
@@ -122,7 +224,7 @@
 
 ## [3.0.6](https://github.com/daha1216/dsh-pocket/compare/v3.0.5...v3.0.6) (2026-10-27)
 
-> 第四轮对抗验证（settings 生命周期 / PIN 缓存 / pnpm 安装布局）后的补丁，完整记录见 [docs/security-audit-2026-10-27.md](./docs/security-audit-2026-10-27.md)。
+> 第四轮对抗验证（settings 生命周期 / PIN 缓存 / pnpm 安装布局）后的补丁，完整记录见 [docs/security-audit-2026-10-27.md](https://github.com/daha1216/dsh-pocket/blob/v3.1.0/docs/security-audit-2026-10-27.md)。
 
 ### Security
 
@@ -140,7 +242,7 @@
 
 ## [3.0.5](https://github.com/daha1216/dsh-pocket/compare/v3.0.4...v3.0.5) (2026-10-27)
 
-> 第二轮/第三轮对抗审查（认证隐私、settings 生命周期、客户端/移动端三路只读审计）后的补丁，完整记录见 [docs/security-audit-2026-10-27.md](./docs/security-audit-2026-10-27.md)。
+> 第二轮/第三轮对抗审查（认证隐私、settings 生命周期、客户端/移动端三路只读审计）后的补丁，完整记录见 [docs/security-audit-2026-10-27.md](https://github.com/daha1216/dsh-pocket/blob/v3.1.0/docs/security-audit-2026-10-27.md)。
 
 ### Security
 
@@ -161,7 +263,7 @@
 
 ## [3.0.4](https://github.com/daha1216/dsh-pocket/compare/v3.0.3...v3.0.4) (2026-10-27)
 
-> 完整记录见 [docs/security-audit-2026-10-27.md](./docs/security-audit-2026-10-27.md)。
+> 完整记录见 [docs/security-audit-2026-10-27.md](https://github.com/daha1216/dsh-pocket/blob/v3.1.0/docs/security-audit-2026-10-27.md)。
 
 ### Security
 

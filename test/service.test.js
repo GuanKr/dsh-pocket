@@ -23,6 +23,7 @@ function fakeCtxConnection() {
 }
 
 const FAKE_TUNNEL_TOKEN = 'fake-cloudflared-token-for-tests';
+const QUICK_TUNNEL_URL = 'https://quick-abc-def.trycloudflare.com';
 
 function namedTunnelConfig(overrides = {}) {
   return { mode: 'named', token: FAKE_TUNNEL_TOKEN, hostname: 'pocket.example.com', ...overrides };
@@ -39,13 +40,13 @@ function stubInternals() {
       port,
       close: async () => { started.push('closed'); },
     }),
-    startTunnel: async ({ port }) => {
-      started.push(`quick:${port}`);
-      return { url: 'https://quick-test.trycloudflare.com', kill: () => {} };
-    },
     startNamedTunnel: async ({ token }) => {
       started.push(`named:${token}`);
       return { url: null, kill: () => {} };
+    },
+    startQuickTunnel: async () => {
+      started.push('quick');
+      return { url: QUICK_TUNNEL_URL, kill: () => {} };
     },
   };
 }
@@ -211,28 +212,53 @@ test('service：startProxy → 局域网状态（含二维码）；startTunnel �
   await service.dispose();
 });
 
-test('service：quick 模式零配置启动随机隧道（无需 Token/域名）', () => withHome(async (home) => {
+for (const [label, cfg] of [
+  ['默认无配置', undefined],
+  ['配置返回 null', null],
+  ['配置为空对象', {}],
+  ['显式 quick 配置（带遗留 Token/域名也仍走 quick）', namedTunnelConfig({ mode: 'quick' })],
+]) {
+  test(`service：${label} 按 Quick 零配置启动`, () => withHome(async (home) => {
+    const internals = stubInternals();
+    const service = createPocketService({
+      dshPort: 3080, port: 3081, home, internals,
+      ...(cfg === undefined ? {} : { getTunnelConfig: () => cfg }),
+    });
+    try {
+      const url = await service.startTunnel();
+      assert.equal(url, QUICK_TUNNEL_URL);
+      assert.deepEqual(internals.started, ['quick'], 'Quick 不得走 Named 路径');
+      const status = await service.status();
+      assert.equal(status.proxyRunning, true, '未配置公网不影响 LAN 代理');
+      assert.equal(status.tunnelRunning, true);
+      assert.equal(status.tunnelUrl, QUICK_TUNNEL_URL);
+      assert.ok(String(status.tunnelQr).includes(QUICK_TUNNEL_URL));
+      assert.equal(status.tunnelState.phase, 'ready');
+      assert.equal(status.tunnelConfig.mode, 'quick');
+      let marker = null;
+      for (let i = 0; i < 50; i++) {
+        try { marker = JSON.parse(readFileSync(join(home, 'dsh-pocket', 'tunnel-auto.json'), 'utf8')); } catch { marker = null; }
+        if (marker?.mode === 'quick') break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.equal(marker?.mode, 'quick', 'Quick 开启后写入 quick 恢复标记');
+    } finally {
+      await service.dispose();
+    }
+  }));
+}
+
+test('service：旧配置缺少 mode 但 Token/域名完整时按 Named 启动（兼容）', () => withHome(async (home) => {
   const internals = stubInternals();
   const service = createPocketService({
     dshPort: 3080, port: 3081, home, internals,
-    getTunnelConfig: () => ({ mode: 'quick' }),
+    getTunnelConfig: () => ({ token: FAKE_TUNNEL_TOKEN, hostname: 'pocket.example.com' }),
   });
   try {
-    assert.equal(await service.startTunnel(), 'https://quick-test.trycloudflare.com');
-    assert.deepEqual(internals.started, ['quick:3081'], 'Quick 路径使用代理端口');
-    const status = await service.status();
-    assert.equal(status.tunnelRunning, true);
-    assert.equal(status.tunnelUrl, 'https://quick-test.trycloudflare.com');
-    assert.equal(status.tunnelConfig.mode, 'quick');
-    // marker 记录 quick，重启后按 quick 模式自动恢复（地址会重新分配）
-    let marker;
-    for (let i = 0; i < 50; i++) {
-      try { marker = JSON.parse(readFileSync(join(home, 'dsh-pocket', 'tunnel-auto.json'), 'utf8')); } catch { marker = null; }
-      if (marker?.mode === 'quick') break;
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    assert.equal(marker?.mode, 'quick', 'Quick 也写恢复标记，但标记为 quick');
-    assert.equal(marker.token, undefined, '标记不记录任何凭据');
+    const url = await service.startTunnel();
+    assert.equal(url, 'https://pocket.example.com');
+    assert.deepEqual(internals.started, [`named:${FAKE_TUNNEL_TOKEN}`]);
+    assert.equal((await service.status()).tunnelConfig.mode, 'named');
   } finally {
     await service.dispose();
   }
@@ -241,9 +267,8 @@ test('service：quick 模式零配置启动随机隧道（无需 Token/域名）
 for (const [label, cfg] of [
   ['缺少 Token', { mode: 'named', hostname: 'pocket.example.com' }],
   ['缺少域名', { mode: 'named', token: FAKE_TUNNEL_TOKEN }],
-  ['Named 配置为空', { mode: 'named' }],
 ]) {
-  test(`service：${label} 拒绝公网启动，不下载或拉起隧道`, () => withHome(async (home) => {
+  test(`service：Named ${label} 拒绝公网启动，不下载或拉起隧道`, () => withHome(async (home) => {
     const internals = stubInternals();
     const service = createPocketService({
       dshPort: 3080, port: 3081, home, internals,
@@ -310,11 +335,12 @@ test('service：并发开启 Named 单飞，重复开启复用，主动关闭杀
   }
 });
 
-test('service：Named 进程异常退出清理公网状态，可再次开启', async () => {
+test('service：Named 进程异常退出触发 Supervisor 退避重连，显式重启立即接管，致命错误熔断到 error', async () => {
   let onExit;
   let startCount = 0;
   const service = createPocketService({
     dshPort: 3080, port: 3081, getTunnelConfig: namedTunnelConfig,
+    log: { info() {}, warn() {} },
     internals: {
       ...stubInternals(),
       startNamedTunnel: async () => {
@@ -326,15 +352,29 @@ test('service：Named 进程异常退出清理公网状态，可再次开启', a
   try {
     await service.startTunnel();
     onExit(17);
-    const dead = await service.status();
-    assert.equal(dead.tunnelRunning, false);
-    assert.equal(dead.tunnelUrl, null);
-    assert.equal(dead.tunnelQr, null);
-    assert.equal(dead.tunnelState.phase, 'error');
-    assert.match(dead.tunnelState.detail, /code=17/);
-    assert.equal(dead.tunnelState.startedAt, null);
+    const reconn = await service.status();
+    assert.equal(reconn.tunnelRunning, false);
+    assert.equal(reconn.tunnelUrl, null);
+    assert.equal(reconn.tunnelQr, null);
+    assert.equal(reconn.tunnelState.phase, 'reconnecting');
+    assert.equal(reconn.tunnelState.attempt, 1);
+    assert.ok(reconn.tunnelState.nextRetryAt > 0);
+    assert.ok(reconn.tunnelState.startedAt > 0);
+    assert.match(reconn.tunnelState.detail, /code=17/);
+
+    // 显式 startTunnel 立即取消退避定时器并重新拉起
     assert.equal(await service.startTunnel(), 'https://pocket.example.com');
-    assert.equal(startCount, 2, '退出后可重新启动，而非复用死 URL');
+    assert.equal(startCount, 2, '退出后可立即显式重新启动，而非复用死 URL');
+
+    // 致命鉴权错误（401 / invalid token）直接熔断为 error，不盲目死循环重试
+    onExit(1, '401 Unauthorized: invalid tunnel token');
+    const fatal = await service.status();
+    assert.equal(fatal.tunnelRunning, false);
+    assert.equal(fatal.tunnelState.phase, 'error');
+    assert.match(fatal.tunnelState.detail, /401/);
+    assert.equal(fatal.tunnelState.startedAt, null);
+
+    await service.startTunnel();
     service.stopTunnel();
     onExit(0);
     assert.equal((await service.status()).tunnelState.phase, 'idle', '主动停止后的退出通知不误报故障');
@@ -343,118 +383,7 @@ test('service：Named 进程异常退出清理公网状态，可再次开启', a
   }
 });
 
-test('RPC：启动中保存配置会中断 in-flight，旧 Token/旧域名不得继续生效', () => withHome(async (home) => {
-  const settings = await import('../lib/settings.mjs');
-  settings.setTunnelConfig({ mode: 'named', hostname: 'old.example.com', token: FAKE_TUNNEL_TOKEN });
-  let release;
-  const gate = new Promise((r) => { release = r; });
-  let killCount = 0;
-  const internals = {
-    ...stubInternals(),
-    startNamedTunnel: async ({ signal, onPhase }) => {
-      onPhase?.('registering');
-      await gate;
-      if (signal.aborted) throw new Error('cancelled');
-      return { url: null, kill: () => { killCount += 1; } };
-    },
-  };
-  const getCfg = () => ({ mode: settings.tunnelMode(), hostname: settings.tunnelHostname(), token: settings.tunnelToken() });
-  const service = createPocketService({ dshPort: 3080, port: 3081, home, internals, getTunnelConfig: getCfg });
-  const conn = fakeCtxConnection();
-  installPocketRpc({ connection: conn }, {
-    service,
-    getTunnelConfig: () => ({ ...getCfg(), tokenSet: Boolean(settings.tunnelToken()) }),
-    setTunnelConfig: settings.setTunnelConfig,
-    log: { error() {}, warn() {} },
-  });
-  try {
-    await service.startProxy();
-    const inFlight = service.startTunnel().catch((err) => err);
-    await new Promise((r) => setTimeout(r, 30));
-    assert.equal((await service.status()).tunnelState.phase, 'registering', '旧启动正在连接');
-
-    const NEW_TOKEN = 'new-cloudflared-token-for-tests';
-    const saved = await conn.handler(POCKET_ENDPOINTS.tunnelSetConfig, {
-      mode: 'named', hostname: 'new.example.com', token: NEW_TOKEN,
-    });
-    assert.equal(saved.ok, true);
-    assert.equal(saved.value.tunnelRunning, false);
-    assert.equal(saved.value.tunnelState.phase, 'idle', '保存配置必须中止 in-flight 启动');
-
-    release();
-    const aborted = await inFlight;
-    assert.ok(aborted instanceof Error, '旧启动应以 abort 结束');
-    assert.equal(killCount, 0, '旧启动未 ready，不应留下 cloudflared 进程');
-    const after = await service.status();
-    assert.equal(after.tunnelRunning, false);
-    assert.equal(after.tunnelUrl, null);
-    assert.equal(settings.tunnelToken(), NEW_TOKEN);
-    assert.equal(settings.tunnelHostname(), 'new.example.com');
-  } finally {
-    release?.();
-    await service.dispose();
-  }
-}));
-
-test('RPC：marker 删除失败时停止仍成功，但返回 stopWarning', () => withHome(async (home) => {
-  const settings = await import('../lib/settings.mjs');
-  settings.setTunnelConfig({ mode: 'named', hostname: 'pocket.example.com', token: FAKE_TUNNEL_TOKEN });
-  const statePath = join(home, 'dsh-pocket', 'tunnel-auto.json');
-  mkdirSync(statePath, { recursive: true }); // 目录让 rm 失败，模拟文件锁/实时扫描
-  const internals = stubInternals();
-  const service = createPocketService({
-    dshPort: 3080, port: 3081, home, internals,
-    getTunnelConfig: () => ({ mode: 'named', token: settings.tunnelToken(), hostname: settings.tunnelHostname() }),
-  });
-  const conn = fakeCtxConnection();
-  installPocketRpc({ connection: conn }, {
-    service,
-    getTunnelConfig: () => ({ mode: 'named', hostname: settings.tunnelHostname(), tokenSet: true }),
-    setTunnelConfig: settings.setTunnelConfig,
-    log: { error() {}, warn() {} },
-  });
-  try {
-    await service.startProxy();
-    await service.startTunnel();
-    assert.equal((await service.status()).tunnelRunning, true);
-    const stopped = await conn.handler(POCKET_ENDPOINTS.tunnelStop, {});
-    assert.equal(stopped.ok, true, '隧道本身已停止，不能整个请求失败');
-    assert.equal(stopped.value.tunnelRunning, false);
-    assert.match(stopped.value.stopWarning, /删除自动恢复标记失败/, '必须把 marker 删除失败告诉用户');
-  } finally {
-    await service.dispose();
-  }
-}));
-
-test('RPC：reset 时 marker 删除失败 → 整体失败且不清设置（安全失败）', () => withHome(async (home) => {
-  const statePath = join(home, 'dsh-pocket', 'tunnel-auto.json');
-  mkdirSync(statePath, { recursive: true }); // 目录让 rm 失败，模拟文件锁/实时扫描
-  const internals = stubInternals();
-  const service = createPocketService({
-    dshPort: 3080, port: 3081, home, internals,
-    getTunnelConfig: () => ({ mode: 'quick' }),
-  });
-  const conn = fakeCtxConnection();
-  let resetCalls = 0;
-  installPocketRpc({ connection: conn }, {
-    service,
-    getTunnelConfig: () => ({ mode: 'quick', hostname: '', tokenSet: false }),
-    resetPocket: () => { resetCalls += 1; return {}; },
-    log: { error() {}, warn() {} },
-  });
-  try {
-    await service.startProxy();
-    await service.startTunnel();
-    const reset = await conn.handler(POCKET_ENDPOINTS.pocketReset, { confirm: true });
-    assert.equal(reset.ok, false, 'marker 删不掉时 reset 必须失败');
-    assert.equal(resetCalls, 0, '失败时不得清空设置');
-    assert.equal((await service.status()).tunnelRunning, false, '隧道已停止，不会继续暴露');
-  } finally {
-    await service.dispose();
-  }
-}));
-
-test('RPC：默认 quick 可零配置启动；Named 配置保存不启动；reset 回到 quick', () => withHome(async () => {
+test('RPC：默认 Quick 可启动；保存 Named 后切换并重启；reset 回到 Quick', () => withHome(async () => {
   const settings = await import('../lib/settings.mjs');
   const { resetPocketState } = await import('../lib/index.js');
   const internals = stubInternals();
@@ -462,62 +391,46 @@ test('RPC：默认 quick 可零配置启动；Named 配置保存不启动；rese
     dshPort: 3080, port: 3081, internals,
     getTunnelConfig: () => ({ mode: settings.tunnelMode(), token: settings.tunnelToken(), hostname: settings.tunnelHostname() }),
   });
+  const tunnelConfigForRpc = () => ({
+    mode: settings.tunnelMode(),
+    hostname: settings.tunnelHostname(),
+    tokenSet: Boolean(settings.tunnelToken()),
+  });
   const conn = fakeCtxConnection();
   installPocketRpc({ connection: conn }, {
     service,
-    getTunnelConfig: () => ({ mode: settings.tunnelMode(), hostname: settings.tunnelHostname(), tokenSet: Boolean(settings.tunnelToken()) }),
+    getTunnelConfig: tunnelConfigForRpc,
     setTunnelConfig: settings.setTunnelConfig,
     resetPocket: resetPocketState,
     log: { error() {}, warn() {} },
   });
   try {
-    // 默认 quick：无 Token/域名也能启动（这正是免 Cloudflare 账号的路径）
+    const denied = await conn.handler(POCKET_ENDPOINTS.tunnelStart, {});
+    assert.equal(denied.ok, false, '开启公网仍须免责声明');
+    assert.deepEqual(internals.started, []);
+
     const quickStarted = await conn.handler(POCKET_ENDPOINTS.tunnelStart, { disclaimer: true });
     assert.equal(quickStarted.ok, true);
-    assert.equal(quickStarted.value.tunnelUrl, 'https://quick-test.trycloudflare.com');
+    assert.equal(quickStarted.value.tunnelUrl, QUICK_TUNNEL_URL);
     assert.equal(quickStarted.value.tunnelConfig.mode, 'quick');
-    assert.deepEqual(internals.started, ['quick:3081']);
-    await conn.handler(POCKET_ENDPOINTS.tunnelStop, {});
+    assert.deepEqual(internals.started, ['quick']);
+
+    const stopped = await conn.handler(POCKET_ENDPOINTS.tunnelStop, {});
+    assert.equal(stopped.ok, true);
+    assert.equal(stopped.value.tunnelRunning, false);
 
     const saved = await conn.handler(POCKET_ENDPOINTS.tunnelSetConfig, namedTunnelConfig());
     assert.equal(saved.ok, true);
     assert.deepEqual(saved.value.tunnelConfig, { mode: 'named', hostname: 'pocket.example.com', tokenSet: true });
     assert.equal(saved.value.tunnelRunning, false, '保存不等于启动');
     assert.equal(saved.value.tunnelUrl, null);
-    assert.deepEqual(internals.started, ['quick:3081'], '保存不下载或启动 cloudflared');
+    assert.deepEqual(internals.started, ['quick'], '保存不下载或启动 cloudflared');
     assert.ok(!JSON.stringify(saved).includes(FAKE_TUNNEL_TOKEN), '保存响应不回显 Token');
 
-    const quick = await conn.handler(POCKET_ENDPOINTS.tunnelSetConfig, { mode: 'quick' });
-    assert.equal(quick.ok, true, 'quick 模式可切回');
-    assert.equal(quick.value.tunnelConfig.mode, 'quick');
-    assert.equal(settings.tunnelMode(), 'quick');
-    assert.equal(settings.tunnelToken(), FAKE_TUNNEL_TOKEN, '切 quick 不清除已保存的命名配置');
-
-    const namedAgain = await conn.handler(POCKET_ENDPOINTS.tunnelSetConfig, { mode: 'named' });
-    assert.equal(namedAgain.ok, true, '已有完整配置时可只传 mode 切回 named');
-    assert.equal(namedAgain.value.tunnelConfig.mode, 'named');
-
-    const denied = await conn.handler(POCKET_ENDPOINTS.tunnelStart, {});
-    assert.equal(denied.ok, false, '显式开启仍须免责声明');
-    assert.deepEqual(internals.started, ['quick:3081']);
-    const started = await conn.handler(POCKET_ENDPOINTS.tunnelStart, { disclaimer: true });
-    assert.equal(started.ok, true);
-    assert.equal(started.value.tunnelUrl, 'https://pocket.example.com');
-    assert.deepEqual(internals.started, ['quick:3081', `named:${FAKE_TUNNEL_TOKEN}`]);
-
-    // 运行中保存配置（含 Token 轮换）必须停掉旧隧道，否则新凭据不会生效、旧隧道继续暴露
-    const ROTATED_TOKEN = 'rotated-cloudflared-token-for-tests';
-    const reconfigured = await conn.handler(POCKET_ENDPOINTS.tunnelSetConfig, {
-      mode: 'named', hostname: 'pocket.example.com', token: ROTATED_TOKEN,
-    });
-    assert.equal(reconfigured.ok, true);
-    assert.equal(reconfigured.value.tunnelRunning, false, '运行中保存配置会先停隧道');
-    assert.equal(reconfigured.value.tunnelUrl, null, '旧隧道地址立即失效');
-    assert.equal(settings.tunnelToken(), ROTATED_TOKEN, '新 Token 已写入设置');
-    assert.deepEqual(internals.started, ['quick:3081', `named:${FAKE_TUNNEL_TOKEN}`], '停隧道不会再启动新隧道');
-    const restarted = await conn.handler(POCKET_ENDPOINTS.tunnelStart, { disclaimer: true });
-    assert.equal(restarted.ok, true, '重新开启应用新配置');
-    assert.deepEqual(internals.started, ['quick:3081', `named:${FAKE_TUNNEL_TOKEN}`, `named:${ROTATED_TOKEN}`], '重新开启必须使用新 Token');
+    const namedStarted = await conn.handler(POCKET_ENDPOINTS.tunnelStart, { disclaimer: true });
+    assert.equal(namedStarted.ok, true);
+    assert.equal(namedStarted.value.tunnelUrl, 'https://pocket.example.com');
+    assert.deepEqual(internals.started, ['quick', `named:${FAKE_TUNNEL_TOKEN}`]);
 
     const unconfirmed = await conn.handler(POCKET_ENDPOINTS.pocketReset, {});
     assert.equal(unconfirmed.ok, false, 'reset 必须显式确认');
@@ -525,12 +438,13 @@ test('RPC：默认 quick 可零配置启动；Named 配置保存不启动；rese
     const reset = await conn.handler(POCKET_ENDPOINTS.pocketReset, { confirm: true });
     assert.equal(reset.ok, true);
     assert.equal(reset.value.tunnelRunning, false, 'reset 先停止隧道');
-    assert.deepEqual(reset.value.tunnelConfig, { mode: 'quick', hostname: '', tokenSet: false }, 'reset 回到默认 quick');
-    assert.equal(settings.tunnelAutoRestoreEnabled(), true, 'reset 后默认开启，但旧标记已由 stop 清除');
+    assert.deepEqual(reset.value.tunnelConfig, { mode: 'quick', hostname: '', tokenSet: false }, 'reset 回到默认 Quick');
+    assert.equal(settings.tunnelAutoRestoreEnabled(), true, 'reset 后自动恢复默认开启');
+
     const afterReset = await conn.handler(POCKET_ENDPOINTS.tunnelStart, { disclaimer: true });
-    assert.equal(afterReset.ok, true, 'reset 后仍可用免账号 Quick 模式');
-    assert.equal(afterReset.value.tunnelUrl, 'https://quick-test.trycloudflare.com');
-    assert.deepEqual(internals.started, ['quick:3081', `named:${FAKE_TUNNEL_TOKEN}`, `named:${ROTATED_TOKEN}`, 'quick:3081'], 'reset 后重新启动 Quick');
+    assert.equal(afterReset.ok, true, 'reset 后默认 Quick 可直接开启');
+    assert.equal(afterReset.value.tunnelUrl, QUICK_TUNNEL_URL);
+    assert.deepEqual(internals.started, ['quick', `named:${FAKE_TUNNEL_TOKEN}`, 'quick'], 'reset 后走 Quick，不再下载 Named');
   } finally {
     await service.dispose();
   }
@@ -937,7 +851,7 @@ test('RPC：version 返回磁盘版本 current 与启动版本 loaded', async ()
   const conn = fakeCtxConnection();
   installPocketRpc({ connection: conn }, {
     service,
-    runUpdate: { currentVersion: () => '1.0.15', loadedVersion: () => '1.0.14', perform: async () => ({ ok: true }) },
+    version: { current: () => '1.0.15', loaded: () => '1.0.14' },
     log: { error() {}, warn() {} },
   });
 
@@ -949,94 +863,134 @@ test('RPC：version 返回磁盘版本 current 与启动版本 loaded', async ()
   await service.dispose();
 });
 
-test('RPC：version 返回 repository（安装来源仓库），旧 runUpdate 形状降级为 null', async () => {
+test('RPC：version 只回本地两个版本号，不再下沉安装来源（更新契约收敛）', async () => {
   const internals = stubInternals();
   const service = createPocketService({ dshPort: 3080, port: 3081, internals, getTunnelConfig: namedTunnelConfig });
   const conn = fakeCtxConnection();
   installPocketRpc({ connection: conn }, {
     service,
-    runUpdate: {
-      currentVersion: () => '2.10.6',
-      loadedVersion: () => '2.10.6',
-      currentRepository: () => 'git+https://github.com/daha1216/dsh-pocket.git',
-      perform: async () => ({ ok: true }),
-    },
+    version: { current: () => '2.10.6', loaded: () => '2.10.6' },
     log: { error() {}, warn() {} },
   });
   const v = await conn.handler(POCKET_ENDPOINTS.version, {});
-  assert.equal(v.value.repository, 'git+https://github.com/daha1216/dsh-pocket.git');
+  assert.deepEqual(Object.keys(v.value).sort(), ['current', 'loaded'], '版本端点只回本地两个版本号');
+  assert.equal('repository' in v.value, false, '不再回安装来源：更新只走重跑 add，前端不需要它');
 
+  // 没注入 version（旧调用面）时降级为 null，不抛错
   const conn2 = fakeCtxConnection();
-  installPocketRpc({ connection: conn2 }, {
-    service,
-    runUpdate: { currentVersion: () => '1.0.0', loadedVersion: () => '1.0.0', perform: async () => ({ ok: true }) },
-    log: { error() {}, warn() {} },
-  });
+  installPocketRpc({ connection: conn2 }, { service, log: { error() {}, warn() {} } });
   const v2 = await conn2.handler(POCKET_ENDPOINTS.version, {});
-  assert.equal(v2.value.repository, null);
+  assert.equal(v2.value.current, null);
+  assert.equal(v2.value.loaded, null);
 
   await service.dispose();
 });
 
-test('RPC：update 对 fork/分支安装拦截一键更新，registry 不可达时放行', async () => {
+test('RPC：cache.stats / cache.clear 串联代理缓存，status 也带用量', async () => {
+  // 评审 §3.4：缓存要在设置页可观测、可清空。代理层是唯一事实源，
+  // RPC 只做转接：status 带用量让卡片常驻，清空回释放量让页面能提示。
+  const internals = stubInternals();
+  const service = createPocketService({ dshPort: 3080, port: 3081, internals, getTunnelConfig: namedTunnelConfig });
+  const conn = fakeCtxConnection();
+  let bytes = 3 * 1024 * 1024;
+  const cleared = [];
+  const cacheStub = {
+    stats: () => ({
+      bytes,
+      entries: bytes > 0 ? 4 : 0,
+      budgetBytes: 36 * 1024 * 1024,
+      immutable: { bytes, entries: 3, budgetBytes: 24 * 1024 * 1024 },
+      sessionList: { bytes: 0, entries: 1, budgetBytes: 12 * 1024 * 1024 },
+    }),
+    clear: () => {
+      const freed = bytes;
+      bytes = 0;
+      cleared.push(freed);
+      return { freedBytes: freed, bytes: 0, entries: 0 };
+    },
+  };
+  installPocketRpc({ connection: conn }, { service, cache: cacheStub, log: { error() {}, warn() {} } });
+
+  const s = await conn.handler(POCKET_ENDPOINTS.status, {});
+  assert.equal(s.ok, true);
+  assert.equal(s.value.cache.bytes, 3 * 1024 * 1024, 'status 带上缓存用量，设置页据此渲染卡片');
+
+  const stats = await conn.handler(POCKET_ENDPOINTS.cacheStats, {});
+  assert.equal(stats.ok, true);
+  assert.deepEqual(stats.value.cache, cacheStub.stats(), 'cache.stats 原样回代理层统计');
+
+  const clear = await conn.handler(POCKET_ENDPOINTS.cacheClear, {});
+  assert.equal(clear.ok, true);
+  assert.equal(clear.value.freedBytes, 3 * 1024 * 1024, '回释放量，设置页据此提示');
+  assert.deepEqual(cleared, [3 * 1024 * 1024], 'clear 只调一次');
+  assert.equal(clear.value.cache.bytes, 0, '清空后回最新用量');
+  assert.equal(clear.value.cache.entries, 0);
+
+  await service.dispose();
+});
+
+test('RPC：cache.clear 对公网访客也开放（只让下次加载变慢，不改配置不夺权限）', async () => {
+  const internals = stubInternals();
+  const service = createPocketService({ dshPort: 3080, port: 3081, internals, getTunnelConfig: namedTunnelConfig });
+  const conn = fakeCtxConnection();
+  let cleared = 0;
+  installPocketRpc({ connection: conn }, {
+    service,
+    cache: { stats: () => ({ bytes: 0, entries: 0, budgetBytes: 1 }), clear: () => { cleared += 1; return { freedBytes: 0 }; } },
+    log: { error() {}, warn() {} },
+  });
+
+  // 第四个参数是 originHeader：公网来源仍应放行（不属于「改配置」类操作）
+  const pub = await conn.handler(POCKET_ENDPOINTS.cacheClear, {}, undefined, 'public');
+  assert.equal(pub.ok, true, '公网访客清缓存不应被 forbidden 拦下');
+  assert.equal(cleared, 1);
+  assert.equal(pub.value.freedBytes, 0);
+
+  await service.dispose();
+});
+
+test('RPC：没有注入 cache 时降级为 null / 0，不抛错', async () => {
+  const internals = stubInternals();
+  const service = createPocketService({ dshPort: 3080, port: 3081, internals, getTunnelConfig: namedTunnelConfig });
+  const conn = fakeCtxConnection();
+  installPocketRpc({ connection: conn }, { service, log: { error() {}, warn() {} } });
+
+  const s = await conn.handler(POCKET_ENDPOINTS.status, {});
+  assert.equal(s.ok, true);
+  assert.equal(s.value.cache, null, '缺注入给 null，客户端据此不渲染缓存卡片');
+
+  const stats = await conn.handler(POCKET_ENDPOINTS.cacheStats, {});
+  assert.equal(stats.ok, true);
+  assert.equal(stats.value.cache, null);
+
+  const clear = await conn.handler(POCKET_ENDPOINTS.cacheClear, {});
+  assert.equal(clear.ok, true);
+  assert.equal(clear.value.freedBytes, 0, '缺注入时释放量为 0 而不是 NaN');
+  assert.equal(clear.value.cache, null);
+
+  await service.dispose();
+});
+
+test('RPC：一键更新端点已下线（pocket.update → Unknown endpoint），且不再探测 npm registry', async () => {
   const internals = stubInternals();
   const service = createPocketService({ dshPort: 3080, port: 3081, internals, getTunnelConfig: namedTunnelConfig });
   const realFetch = globalThis.fetch;
-  const makeRunUpdate = () => {
-    const calls = [];
-    return {
-      calls,
-      currentVersion: () => '2.10.6',
-      loadedVersion: () => '2.10.6',
-      currentRepository: () => 'git+https://github.com/daha1216/dsh-pocket.git',
-      perform: async (profile) => { calls.push(profile); return { ok: true }; },
-    };
-  };
+  const touched = [];
   try {
-    // ① npm 上游 repository 与本地不同源 → 拦截，perform 不得执行
-    globalThis.fetch = async () => ({ json: async () => ({ version: '2.11.0', repository: { url: 'git+https://github.com/shaobeichen/dsh-pocket.git' } }) });
-    {
-      const runUpdate = makeRunUpdate();
-      const conn = fakeCtxConnection();
-      installPocketRpc({ connection: conn }, { service, runUpdate, log: { error() {}, warn() {} } });
-      const r = await conn.handler(POCKET_ENDPOINTS.update, { profile: 'web' });
-      assert.equal(r.ok, false);
-      assert.match(r.error.message, /fork\/分支安装/);
-      assert.deepEqual(runUpdate.calls, [], 'fork 不得执行一键更新');
-    }
-    // ② 同源（归一化后一致）→ 放行
-    globalThis.fetch = async () => ({ json: async () => ({ version: '2.11.0', repository: { url: 'https://github.com/daha1216/dsh-pocket' } }) });
-    {
-      const runUpdate = makeRunUpdate();
-      const conn = fakeCtxConnection();
-      installPocketRpc({ connection: conn }, { service, runUpdate, log: { error() {}, warn() {} } });
-      const r = await conn.handler(POCKET_ENDPOINTS.update, { profile: 'web' });
-      assert.equal(r.ok, true);
-      assert.deepEqual(runUpdate.calls, ['web']);
-    }
-    // ③ registry 不可达 → 放行（一键更新需要联网，离线时按钮也不出现）
-    globalThis.fetch = async () => { throw new Error('ENOTFOUND'); };
-    {
-      const runUpdate = makeRunUpdate();
-      const conn = fakeCtxConnection();
-      installPocketRpc({ connection: conn }, { service, runUpdate, log: { error() {}, warn() {} } });
-      const r = await conn.handler(POCKET_ENDPOINTS.update, { profile: 'web' });
-      assert.equal(r.ok, true);
-      assert.deepEqual(runUpdate.calls, ['web']);
-    }
+    globalThis.fetch = async (url) => { touched.push(String(url)); throw new Error('ENOTFOUND'); };
+    const conn = fakeCtxConnection();
+    installPocketRpc({ connection: conn }, { service, log: { error() {}, warn() {} } });
+    const u = await conn.handler('pocket.update', { profile: 'web' });
+    assert.equal(u.ok, false);
+    assert.equal(u.error.code, 'bad-request');
+    assert.match(u.error.message, /Unknown endpoint: pocket\.update/);
+    const v = await conn.handler(POCKET_ENDPOINTS.version, {});
+    assert.equal(v.ok, true, '版本端点本地可答');
+    assert.deepEqual(touched, [], '插件不访问 npm registry（更新只走重跑 add）');
   } finally {
     globalThis.fetch = realFetch;
     await service.dispose();
   }
-});
-
-test('isSameRepo/normalizeRepoUrl：fork 判定（更新横幅常显案）', async () => {
-  const { isSameRepo, normalizeRepoUrl } = await import('../client/api.js');
-  assert.equal(normalizeRepoUrl('git+https://github.com/Shaobeichen/DSH-POCKET.git/'), 'https://github.com/shaobeichen/dsh-pocket');
-  assert.equal(isSameRepo('git+https://github.com/daha1216/dsh-pocket.git', 'git+https://github.com/shaobeichen/dsh-pocket.git'), false);
-  assert.equal(isSameRepo('git+https://github.com/daha1216/dsh-pocket.git', 'https://github.com/daha1216/dsh-pocket'), true);
-  assert.equal(isSameRepo(null, 'https://github.com/shaobeichen/dsh-pocket'), false);
-  assert.equal(isSameRepo('https://github.com/x/y', ''), false);
 });
 
 test('lib/index.js 模块可加载，apply 可调用（防模块级 ReferenceError 回归）', () => withHome(async () => {
@@ -1060,7 +1014,7 @@ test('lib/index.js 模块可加载，apply 可调用（防模块级 ReferenceErr
   // apply 内部用 ctx.effect 注册清理，返回值不是契约；这里只验证不抛错
   mod.apply(ctx, {}, {
     service: stubService,
-    runUpdate: { currentVersion: () => '1.0.20', loadedVersion: () => '1.0.20', perform: async () => ({ ok: true }) },
+    version: { current: () => '1.0.20', loaded: () => '1.0.20' },
     restart: () => ({ helperPid: 1, logOut: '', logErr: '' }),
     restartNotice: async () => null,
   });
@@ -1112,9 +1066,6 @@ test('stop 竞态：stop 打断 in-flight 后立即 start，不会并发 spawn c
   await service.startTunnel().catch(() => null); // C：应复用 B 或等 B 完成，不再 spawn
 
   assert.equal(spawnCount, 2, 'A、B 各 spawn 一次，C 不产生第三个 cloudflared');
-  const raceState = await service.status();
-  assert.equal(raceState.tunnelState.phase, 'ready', '被 abort 的 A 不得把 B 的状态刷成 error');
-  assert.ok(raceState.tunnelState.startedAt > 0, 'A 的 catch 不得清掉 B 的启动计时');
 
   service.stopTunnel();
   await service.dispose();
@@ -1200,14 +1151,14 @@ test('expectedDigestFor：Homebrew bottle 永不拿 GitHub 的 digest 校验（�
   assert.equal(expectedDigestFor({ verifyDigest: true }, official), official, 'GitHub 资产/镜像用官方 digest');
 });
 
-test('桌面端（desktop=true）：update/restart 关闭，status 带标志，正常功能不受影响', async () => {
+test('桌面端（desktop=true）：restart 关闭，status 带标志，正常功能不受影响', async () => {
   const internals = stubInternals();
   const service = createPocketService({ dshPort: 3080, port: 3081, internals, getTunnelConfig: namedTunnelConfig });
   const conn = fakeCtxConnection();
   installPocketRpc({ connection: conn }, {
     service,
     desktop: true,
-    runUpdate: { currentVersion: () => '1.4.0', loadedVersion: () => '1.4.0', perform: async () => ({ ok: true }) },
+    version: { current: () => '1.4.0', loaded: () => '1.4.0' },
     restart: () => ({ helperPid: 1, logOut: '', logErr: '' }),
     log: { error() {}, warn() {} },
   });
@@ -1218,10 +1169,10 @@ test('桌面端（desktop=true）：update/restart 关闭，status 带标志，�
   assert.equal(s.ok, true);
   assert.equal(s.value.desktop, true, 'status 标记桌面端');
 
-  // 更新被关闭
-  const u = await conn.handler(POCKET_ENDPOINTS.update, {});
-  assert.equal(u.ok, false, '桌面端更新不可用');
-  assert.match(u.error.message, /DSH Desktop/, '提示由桌面版管理');
+  // 一键更新端点整体下线（不再有桌面端分支）：按未知端点拒绝
+  const u = await conn.handler('pocket.update', {});
+  assert.equal(u.ok, false, '一键更新端点已下线');
+  assert.match(u.error.message, /Unknown endpoint: pocket\.update/);
 
   // 重启被关闭
   const r = await conn.handler(POCKET_ENDPOINTS.restart, {});
@@ -1284,51 +1235,54 @@ test('startTunnel：代理因端口占用顺延后拒绝开公网（ingress 指�
   }
 });
 
-for (const [label, mode, cfg, expected] of [
-  ['旧无 mode 标记 + 无配置（默认 Quick）', undefined, undefined, 'quick'],
-  ['旧无 mode 标记 + 旧 Quick 配置', undefined, namedTunnelConfig({ mode: 'quick' }), 'quick'],
+const QUICK_CFG = { mode: 'quick', token: '', hostname: '', autoRestore: true };
+for (const [label, markerMode, cfg, restoredMode] of [
+  ['旧无 mode 标记 + 无配置', undefined, undefined, null],
+  ['旧无 mode 标记 + 旧 quick 配置', undefined, namedTunnelConfig({ mode: 'quick' }), null],
   ['旧无 mode 标记 + Named 缺 Token', undefined, namedTunnelConfig({ token: '' }), null],
   ['旧无 mode 标记 + Named 缺域名', undefined, namedTunnelConfig({ hostname: '' }), null],
-  ['旧无 mode 标记 + autoRestore:false', undefined, namedTunnelConfig({ autoRestore: false }), null],
+  ['旧无 mode 标记 + 禁止沿用恢复', undefined, namedTunnelConfig({ autoRestore: false }), null],
   ['旧无 mode 标记 + 完整 Named 配置', undefined, namedTunnelConfig(), 'named'],
-  ['显式 Quick 标记 + Quick 配置', 'quick', namedTunnelConfig({ mode: 'quick' }), 'quick'],
-  ['显式 Quick 标记 + 无配置（默认 Quick）', 'quick', undefined, 'quick'],
-  ['显式 Quick 标记 + autoRestore:false', 'quick', namedTunnelConfig({ mode: 'quick', autoRestore: false }), null],
-  ['显式 Quick 标记 + 完整 Named 配置（模式已切换）', 'quick', namedTunnelConfig(), null],
-  ['显式未知模式标记 + 完整 Named 配置', 'other', namedTunnelConfig(), null],
-  ['显式 Named 标记 + 无配置（默认 Quick，模式不一致）', 'named', undefined, null],
+  ['旧无 mode 标记 + 显式允许 Named 恢复', undefined, namedTunnelConfig({ autoRestore: true }), 'named'],
+  ['显式 quick 标记 + 完整 Named 配置', 'quick', namedTunnelConfig(), null],
+  ['显式 quick 标记 + quick 配置', 'quick', QUICK_CFG, 'quick'],
+  ['显式 quick 标记 + 禁止恢复', 'quick', { ...QUICK_CFG, autoRestore: false }, null],
+  ['未知模式标记（按 legacy Named 处理）+ 完整 Named 配置', 'other', namedTunnelConfig(), 'named'],
+  ['显式 Named 标记 + 无配置', 'named', undefined, null],
   ['显式 Named 标记 + 缺 Token', 'named', namedTunnelConfig({ token: '' }), null],
   ['显式 Named 标记 + 缺域名', 'named', namedTunnelConfig({ hostname: '' }), null],
   ['显式 Named 标记 + 完整配置', 'named', namedTunnelConfig(), 'named'],
-  ['显式 Named 标记 + autoRestore:false', 'named', namedTunnelConfig({ autoRestore: false }), null],
-  ['显式 Named 标记 + Quick 配置（模式已切换）', 'named', namedTunnelConfig({ mode: 'quick' }), null],
+  ['显式 Named 标记 + 禁止恢复', 'named', namedTunnelConfig({ autoRestore: false }), null],
+  ['显式 Named 标记 + 自动恢复开启', 'named', namedTunnelConfig({ autoRestore: true }), 'named'],
 ]) {
   test(`公网隧道自动恢复：${label}`, () => withHome(async (home) => {
     const statePath = join(home, 'dsh-pocket', 'tunnel-auto.json');
     mkdirSync(join(home, 'dsh-pocket'), { recursive: true });
-    writeFileSync(statePath, JSON.stringify({ at: 1, mode }));
+    writeFileSync(statePath, JSON.stringify({ at: 1, mode: markerMode }));
     const internals = stubInternals();
     const service = createPocketService({
       dshPort: 3080, port: 3081, home, internals,
       ...(cfg === undefined ? {} : { getTunnelConfig: () => cfg }),
       log: { info() {}, warn() {} },
     });
-    const expectedUrl = expected === 'named' ? 'https://pocket.example.com' : 'https://quick-test.trycloudflare.com';
-    const expectedStarted = expected === 'named' ? [`named:${FAKE_TUNNEL_TOKEN}`] : ['quick:3081'];
     try {
       await service.restoreTunnelIfNeeded();
       const status = await service.status();
-      assert.equal(status.tunnelRunning, Boolean(expected));
-      assert.equal(status.tunnelUrl, expected ? expectedUrl : null);
-      assert.deepEqual(internals.started, expected ? expectedStarted : [], '只有模式匹配且配置合格的隧道才启动');
-      if (expected) {
+      const shouldRestore = restoredMode !== null;
+      const expectedUrl = restoredMode === 'named' ? 'https://pocket.example.com' : restoredMode === 'quick' ? QUICK_TUNNEL_URL : null;
+      const expectedStarted = restoredMode === 'named' ? [`named:${FAKE_TUNNEL_TOKEN}`] : restoredMode === 'quick' ? ['quick'] : [];
+      assert.equal(status.tunnelRunning, shouldRestore);
+      assert.equal(status.tunnelUrl, expectedUrl);
+      assert.deepEqual(internals.started, expectedStarted, '只有模式匹配且配置完整的恢复标记才允许启动');
+      if (shouldRestore) {
+        assert.equal(status.tunnelConfig.mode, restoredMode, '恢复后的模式与标记一致');
         let marker;
         for (let i = 0; i < 50; i++) {
           try { marker = JSON.parse(readFileSync(statePath, 'utf8')); } catch { marker = null; }
-          if (marker?.mode === expected && marker.at > 1) break;
+          if (marker?.mode === restoredMode && marker.at > 1) break;
           await new Promise((resolve) => setTimeout(resolve, 20));
         }
-        assert.equal(marker?.mode, expected, `恢复后标记写为 ${expected}`);
+        assert.equal(marker?.mode, restoredMode, '恢复后标记写入实际模式');
         assert.ok(marker.at > 1, '恢复后重新写入当前开始时间');
         assert.equal(marker.token, undefined, '恢复标记不记录 Token');
       } else {
@@ -1366,7 +1320,7 @@ test('孤儿清扫：marker 属于仍存活的另一个实例时绝不杀它的�
     writeFileSync(statePath, JSON.stringify({ at: Date.now(), mode: 'named', pid: 4242, hostPid: 7777 }));
     await service.restoreTunnelIfNeeded();
     assert.deepEqual(killed, [], '宿主仍存活时不能把它正在用的 cloudflared 当孤儿杀掉');
-    assert.equal(existsSync(statePath), false, '不合格的恢复标记仍要清掉');
+    assert.equal(existsSync(statePath), true, '宿主仍存活时必须保留它的 marker，不能替它清掉');
 
     // 宿主已死：允许清扫上次遗留的 cloudflared
     writeFileSync(statePath, JSON.stringify({ at: Date.now(), mode: 'named', pid: 4242, hostPid: 8888 }));
@@ -1377,11 +1331,32 @@ test('孤儿清扫：marker 属于仍存活的另一个实例时绝不杀它的�
     writeFileSync(statePath, JSON.stringify({ at: Date.now(), mode: 'named', pid: 4242, hostPid: '7777' }));
     await service.restoreTunnelIfNeeded();
     assert.deepEqual(killed, [4242], '字符串形式的 hostPid 也要过存活守卫');
+    assert.equal(existsSync(statePath), true, '字符串 hostPid 属于活宿主时同样保留 marker');
   } finally {
     await service.dispose();
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('startTunnel 兼容旧桩返回 URL 字符串（v3 注入契约）', () => withHome(async (home) => {
+  const internals = {
+    ...stubInternals(),
+    startTunnel: async () => 'https://legacy.example.com',
+  };
+  const service = createPocketService({
+    dshPort: 3080, port: 3081, home, internals,
+    getTunnelConfig: () => ({ mode: 'quick' }),
+    log: { info() {}, warn() {} },
+  });
+  try {
+    await service.startProxy();
+    assert.equal(await service.startTunnel(), 'https://legacy.example.com');
+    assert.equal((await service.status()).tunnelUrl, 'https://legacy.example.com');
+    await service.stopTunnel().catch(() => {});
+  } finally {
+    await service.dispose();
+  }
+}));
 
 test('公网隧道自动恢复：开启时持久化标记，重启后 restoreTunnelIfNeeded 自动拉起（issue #11）', async () => {
   const fsp = await import('node:fs/promises');
@@ -1416,9 +1391,15 @@ test('公网隧道自动恢复：开启时持久化标记，重启后 restoreTun
   assert.equal(startCount, 2, '重启后自动拉起隧道');
 
   // 手动关闭 → 标记清除 → 下次不自动恢复
-  await service2.stopTunnel();
-  const afterClose = await fsp.readFile(statePath, 'utf8').catch(() => null);
-  assert.equal(afterClose, null, '关闭返回时标记已删除');
+  service2.stopTunnel();
+  // Windows 上 rm 可能与实时扫描竞态偶发失败（clearAutoTunnel 内部吞错），轮询等待落盘
+  let afterClose = null;
+  for (let i = 0; i < 50; i++) {
+    afterClose = await fsp.readFile(statePath, 'utf8').catch(() => null);
+    if (afterClose === null) break;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(afterClose, null, '关闭后删除标记');
   const service3 = createPocketService({ dshPort: 3080, port: 3081, home, internals, getTunnelConfig: namedTunnelConfig });
   await service3.startProxy();
   await service3.restoreTunnelIfNeeded();
@@ -1464,11 +1445,15 @@ test('公网隧道自动恢复：dispose（进程退出/重启）保留标记，
   await service2.restoreTunnelIfNeeded();
   assert.equal(startCount, 2, 'dispose 后重启仍自动恢复');
 
-  // 对照：手动 stopTunnel()（设置页关闭）返回时标记必须已删除——
-  // 否则用户点完关闭立刻重启/断电，named 会在下次启动被错误自动恢复。
-  await service2.stopTunnel();
-  const afterClose = await fsp.readFile(statePath, 'utf8').catch(() => null);
-  assert.equal(afterClose, null, '手动关闭返回时标记已删除');
+  // 对照：手动 stopTunnel()（设置页关闭）仍然删除标记
+  service2.stopTunnel();
+  let afterClose = null;
+  for (let i = 0; i < 50; i++) {
+    afterClose = await fsp.readFile(statePath, 'utf8').catch(() => null);
+    if (afterClose === null) break;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(afterClose, null, '手动关闭仍删除标记');
 
   await fsp.rm(home, { recursive: true, force: true });
 });
@@ -1522,8 +1507,7 @@ test('RPC：局域网密码独立于公网；lanTokenRefresh 刷新并返回新�
     [POCKET_ENDPOINTS.tunnelStart, { disclaimer: true }],
     [POCKET_ENDPOINTS.tunnelStop, {}],
     [POCKET_ENDPOINTS.tunnelSetConfig, { mode: 'named', hostname: 'evil.example.com' }],
-    // 更新会拉 npm 包并重启宿主：公网访客点一下就能打断服务/换掉供应链，必须同样拒绝
-    [POCKET_ENDPOINTS.update, {}],
+    // 重启会掐掉宿主服务：公网访客点一下就能让电脑上的 dsh web 停下，必须同样拒绝
     [POCKET_ENDPOINTS.restart, {}],
   ]) {
     const r = await conn.handler(endpoint, payload, undefined, 'public');

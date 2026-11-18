@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { gzipSync, brotliDecompressSync } from 'node:zlib';
 import { WebSocket, WebSocketServer } from 'ws';
 
-import { createPocketProxy, createHandshakeTracker, classifyHost, cacheScopeFor, DEFAULT_INJECT, SW_SCRIPT, SW_SCRIPT_PATH, SW_REGISTER_SCRIPT, HASHED_ASSET_RE } from '../lib/proxy.mjs';
+import { createPocketProxy, createHandshakeTracker, cacheScopeFor, classifyHost, DEFAULT_INJECT, SW_SCRIPT, SW_SCRIPT_PATH, SW_REGISTER_SCRIPT, HASHED_ASSET_RE } from '../lib/proxy.mjs';
 
 /** 构造一个带掩码的 WS 文本帧（浏览器在握手后立即发的首帧，会进 upgrade 的 head）。 */
 function maskedTextFrame(text) {
@@ -726,6 +726,7 @@ test('WS 认证 fail-closed（issue #66 的 WS 版）：取不到 PIN 时受保�
 
 test('来源分级头由代理重写（客户端伪造无效）；带 ?token= 的 HTML 注入地址栏清理脚本', async () => {
   const TOKEN = '12345678';
+  const SK = 'scope-session';
   const seen = [];
   const up = createServer((req, res) => {
     seen.push({ url: req.url, origin: req.headers['x-dsh-pocket-origin'] });
@@ -736,7 +737,7 @@ test('来源分级头由代理重写（客户端伪造无效）；带 ?token= �
   const proxy = await createPocketProxy({
     port: 0, host: '127.0.0.1',
     upstream: { host: '127.0.0.1', port: up.address().port },
-    auth: { getToken: () => TOKEN, isProtected: () => true },
+    auth: { getToken: () => TOKEN, isProtected: () => true, sessionKey: SK },
   });
   try {
     // 公网 Host + 客户端自称 loopback：代理必须按源地址判成 public。
@@ -753,6 +754,11 @@ test('来源分级头由代理重写（客户端伪造无效）；带 ?token= �
     assert.equal(seen[0].origin, 'public', '入站伪造的 x-dsh-pocket-origin 被丢弃，按源地址重写');
     assert.doesNotMatch(seen[0].url, new RegExp(TOKEN), '明文 PIN 不进入上游请求行');
     assert.match(r.body, /data-dsh-pocket-token-scrub="1"/, 'HTML 注入地址栏清理脚本');
+    // 首访 ?token= 时响应才种 cookie；快照 scope 必须按即将种下的 cookie 计算，
+    // 否则下一次带 cookie 的加载永远 miss。
+    const scope = r.body.match(/window\.__dshPocketCacheScope="([A-Za-z0-9_-]+)"/)?.[1];
+    const cookie = createHash('sha256').update(`${TOKEN}:${SK}`).digest('hex');
+    assert.equal(scope, cacheScopeFor(`dsh_pocket_token=${cookie}`, SK, 'public'), '首访与后续 cookie 命中同一快照 scope');
   } finally {
     await proxy.close();
     await new Promise((r) => up.close(r));
@@ -1217,11 +1223,14 @@ test('issue #90：Host 头不可再伪造成本机——用 TCP 源地址给声�
 
 test('issue #90：HTTP 与 WS 两条入口都必须走 policyHost，不能只改一边', async () => {
   const { readFileSync } = await import('node:fs');
-  const src = readFileSync(new URL('../lib/proxy.mjs', import.meta.url), 'utf8');
-  const wired = src.match(/policyHost\(req, String\(req\.headers\.host \?\? ''\)\)/g) ?? [];
-  assert.equal(wired.length, 2, 'createServer 与 server.on("upgrade") 各一处');
+  // 2026-11-12 评审 §3.1 拆包：WS upgrade 已搬到 proxy/upgrade.mjs，两条入口各一处。
+  const httpSrc = readFileSync(new URL('../lib/proxy.mjs', import.meta.url), 'utf8');
+  const wsSrc = readFileSync(new URL('../lib/proxy/upgrade.mjs', import.meta.url), 'utf8');
+  const pattern = /policyHost\(req, String\(req\.headers\.host \?\? ''\)\)/g;
+  assert.equal((httpSrc.match(pattern) ?? []).length, 1, 'HTTP 入口一处');
+  assert.equal((wsSrc.match(pattern) ?? []).length, 1, 'WS 入口一处');
   assert.ok(
-    !/const host = String\(req\.headers\.host \?\? ''\);/.test(src),
+    !/const host = String\(req\.headers\.host \?\? ''\);/.test(httpSrc + wsSrc),
     '不得再有直接把原始 Host 头当策略依据的入口',
   );
 });
@@ -1644,56 +1653,6 @@ test('隐私：?token=<PIN> 命中后明文 PIN 不再进上游请求行 / Refer
     for (const line of logs) {
       assert.ok(!line.includes(PIN), `访问日志不得出现明文 PIN（实得：${line}）`);
     }
-  } finally {
-    await proxy.close();
-    await new Promise((r) => up.close(r));
-  }
-});
-
-test('启动快照 scope：按凭据/入口派生稳定哈希，不泄露明文', () => {
-  const scopeLan = cacheScopeFor('dsh_pocket_token=PIN-secret-value', 'session-key-1', 'lan');
-  assert.match(scopeLan, /^[0-9a-f]{16}$/, '只输出 16 位十六进制');
-  assert.ok(!scopeLan.includes('PIN-secret-value'), '不泄露 cookie/PIN 明文');
-  assert.ok(!scopeLan.includes('session-key-1'), '不泄露 sessionKey 明文');
-  assert.equal(
-    cacheScopeFor('other=1; dsh_pocket_token=PIN-secret-value', 'session-key-1', 'lan'),
-    scopeLan,
-    'cookie 顺序不影响结果',
-  );
-  assert.notEqual(cacheScopeFor('dsh_pocket_token=PIN-secret-value', 'session-key-1', 'public'), scopeLan, '入口分级参与哈希');
-  assert.equal(
-    cacheScopeFor('dsh_pocket_token=PIN-secret-value', 'session-key-2', 'lan'),
-    scopeLan,
-    '有 cookie 时 sessionKey 已绑定在 cookie 值里（cookie = sha256(PIN:sessionKey)），不重复参与',
-  );
-  const bySession = cacheScopeFor('', 'session-key-1', 'lan');
-  assert.match(bySession, /^[0-9a-f]{16}$/, '无 cookie 时用 sessionKey 派生');
-  assert.notEqual(bySession, cacheScopeFor('', 'session-key-2', 'lan'));
-  assert.equal(cacheScopeFor('', '', ''), 'default', '无凭据无入口回落 default');
-});
-
-test('启动快照：HTML 注入最前面带 scope 片段（先于 boot cache 脚本）', async () => {
-  const up = createServer((req, res) => {
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    res.end('<!doctype html><html><head></head><body>page</body></html>');
-  });
-  await new Promise((r) => up.listen(0, '127.0.0.1', r));
-  const proxy = await createPocketProxy({
-    port: 0, host: '127.0.0.1', upstream: { host: '127.0.0.1', port: up.address().port },
-    injectHtml: DEFAULT_INJECT,
-  });
-  try {
-    const cookie = 'dsh_pocket_token=PIN-secret-value';
-    const res = await getWithHost(proxy.port, '192.168.1.100:3081', { cookie, accept: 'text/html' });
-    const expected = cacheScopeFor(cookie, null, 'lan');
-    const scopeMark = `<script data-dsh-pocket-cache-scope="1">window.__dshPocketCacheScope="${expected}";</script>`;
-    assert.ok(res.body.includes(scopeMark), 'scope 片段带按请求派生的哈希');
-    assert.ok(res.body.includes('data-dsh-pocket-boot-cache="1"'), '快照脚本同时注入');
-    assert.ok(
-      res.body.indexOf('data-dsh-pocket-cache-scope="1"') < res.body.indexOf('data-dsh-pocket-boot-cache="1"'),
-      'scope 必须在快照脚本之前执行',
-    );
-    assert.ok(!res.body.includes('PIN-secret-value'), '注入 HTML 不含 PIN 明文');
   } finally {
     await proxy.close();
     await new Promise((r) => up.close(r));

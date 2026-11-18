@@ -27,7 +27,7 @@ function resolveWindow(options) {
 /**
  * 安装刷新监听。返回 disposer（总是函数；环境不支持时是空函数）。
  *
- * @param {{ refresh?: () => unknown }} sessions 宿主 ctx.sessions（公共 ISessions）
+ * @param {{ refresh?: () => unknown } | undefined} sessions 宿主 ctx.sessions（公共 ISessions）
  * @param {{ window?: object, delays?: number[] }} [options] 测试/宿主注入用
  */
 export function installSessionListRefresh(sessions, options = {}) {

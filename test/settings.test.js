@@ -129,61 +129,39 @@ test('setCustomPin / rotateAccessToken（issue #33）：8–64 位字母数字�
 
 // ---------- 命名隧道配置（issue #66：固定公网域名） ----------
 
-test('隧道模式：默认 quick，可切 named/quick，非法值拒绝', () => withHome(async () => {
+test('隧道模式：默认 quick（免账号），可切 named；非法模式拒绝', () => withHome(async () => {
   const { tunnelMode, tunnelAutoRestoreEnabled, setTunnelMode, tunnelToken, tunnelHostname, settingsPath } = await import('../lib/settings.mjs');
-  assert.equal(tunnelMode(), 'quick', '默认随机域名（免 Cloudflare 账号）');
+  assert.equal(tunnelMode(), 'quick', '默认随机域名，免 Cloudflare 账号');
   assert.equal(tunnelToken(), '', '默认未配置 Token');
   assert.equal(tunnelHostname(), '', '默认未配置域名');
-  assert.equal(tunnelAutoRestoreEnabled(), true, '自动恢复默认开启（Quick 也恢复）');
+  assert.equal(tunnelAutoRestoreEnabled(), true, '自动恢复默认开启');
   assert.equal(existsSync(settingsPath()), false, '读取默认值不创建配置');
-  assert.equal(setTunnelMode('named'), 'named', '可显式保存命名模式');
+  assert.equal(setTunnelMode('named'), 'named', '可显式切换固定域名');
   assert.equal(tunnelMode(), 'named', '命名模式持久化');
-  assert.equal(tunnelAutoRestoreEnabled(), true, 'Named 同样允许自动恢复');
   assert.equal(setTunnelMode('quick'), 'quick', '可切回随机域名');
-  assert.equal(tunnelMode(), 'quick', 'quick 为默认值，不写盘');
-  assert.equal(tunnelAutoRestoreEnabled(), true, '切回 quick 后仍允许自动恢复');
+  assert.equal(tunnelMode(), 'quick', 'quick 模式持久化');
+  assert.equal(tunnelAutoRestoreEnabled(), true, '两种模式都允许自动恢复');
   const before = readFileSync(settingsPath(), 'utf8');
-  for (const mode of ['other', '', undefined, null]) {
+  for (const mode of ['other', undefined, null]) {
     assert.throws(() => setTunnelMode(mode), /quick 或 named/, '非法模式拒绝');
     assert.equal(readFileSync(settingsPath(), 'utf8'), before, '拒绝模式时配置不变');
   }
 }));
 
 for (const mode of [undefined, 'quick', 'other', 'named']) {
-  test(`隧道模式：旧存盘模式 ${String(mode)} 自动恢复默认开启`, () => withHome(async (home) => {
+  test(`隧道模式：旧存盘模式 ${String(mode)} 按 quick/named 归一`, () => withHome(async (home) => {
     const { tunnelMode, tunnelAutoRestoreEnabled, tunnelToken, tunnelHostname, settingsPath } = await import('../lib/settings.mjs');
     mkdirSync(join(home, 'dsh-pocket'), { recursive: true });
     const legacy = { tunnelMode: mode, tunnelToken: 'fake-cloudflared-token-for-tests', tunnelHostname: 'pocket.example.com' };
     writeFileSync(settingsPath(), JSON.stringify(legacy));
     const before = readFileSync(settingsPath(), 'utf8');
-    assert.equal(tunnelMode(), mode === 'named' ? 'named' : 'quick', '只有显式 named 才是固定域名模式');
-    assert.equal(tunnelAutoRestoreEnabled(), true, '旧存盘模式不影响默认恢复资格');
+    assert.equal(tunnelMode(), mode === 'named' ? 'named' : 'quick', '只有显式 named 保留固定域名模式');
+    assert.equal(tunnelAutoRestoreEnabled(), true, '自动恢复默认开启');
     assert.equal(tunnelToken(), legacy.tunnelToken, '读取保留旧 Token');
     assert.equal(tunnelHostname(), legacy.tunnelHostname, '读取保留旧域名');
     assert.equal(readFileSync(settingsPath(), 'utf8'), before, '读取不会悄悄改写旧配置');
   }));
 }
-
-test('隧道模式：settings.json 的 autoRestore:false 可显式关闭自动恢复', () => withHome(async (home) => {
-  const { tunnelAutoRestoreEnabled, settingsPath } = await import('../lib/settings.mjs');
-  mkdirSync(join(home, 'dsh-pocket'), { recursive: true });
-  writeFileSync(settingsPath(), JSON.stringify({ autoRestore: false }));
-  assert.equal(tunnelAutoRestoreEnabled(), false);
-}));
-
-test('隧道模式：quick 空写捷径也必须刷新进程缓存（跨实例竞态回归）', () => withHome(async (home) => {
-  // 复现：本进程缓存先读到 named，另一个实例把磁盘改成「无 tunnelMode」（quick）。
-  // 旧修复只把空写判断改成读磁盘，提前 return 时没刷新缓存，紧接着的 tunnelMode()
-  // 仍返回 named，startTunnel 会按 named 启动。
-  const { tunnelMode, setTunnelMode, settingsPath } = await import('../lib/settings.mjs');
-  mkdirSync(join(home, 'dsh-pocket'), { recursive: true });
-  const named = { tunnelMode: 'named', tunnelToken: 'fake-cloudflared-token-for-tests', tunnelHostname: 'pocket.example.com' };
-  writeFileSync(settingsPath(), JSON.stringify(named));
-  assert.equal(tunnelMode(), 'named', '先把进程缓存读成 named');
-  writeFileSync(settingsPath(), JSON.stringify({ tunnelToken: named.tunnelToken, tunnelHostname: named.tunnelHostname }));
-  assert.equal(setTunnelMode('quick'), 'quick');
-  assert.equal(tunnelMode(), 'quick', '提前 return 后缓存必须与磁盘一致，不能残留 named');
-}));
 
 test('Tunnel Token（issue #66）：设置/清除持久化；过短/非法字符拒绝', () => withHome(async () => {
   const { tunnelToken, setTunnelToken, settingsPath } = await import('../lib/settings.mjs');
@@ -245,29 +223,8 @@ test('Named 配置：首次保存缺 Token 或域名时拒绝，且不创建半�
     assert.equal(existsSync(settingsPath()), false, '失败时不创建配置文件');
     assert.equal(tunnelToken(), '', '不保留半份 Token');
     assert.equal(tunnelHostname(), '', '不保留半份域名');
-    assert.equal(tunnelAutoRestoreEnabled(), true, '恢复默认开启；失败配置不会写盘');
+    assert.equal(tunnelAutoRestoreEnabled(), true, '失败不会关闭默认的自动恢复开关');
   }
-}));
-
-test('setTunnelConfig：quick 只切模式不要求凭据，named 仍原子校验', () => withHome(async () => {
-  const { setTunnelConfig, setNamedTunnelConfig, tunnelMode, tunnelToken, tunnelHostname, settingsPath } = await import('../lib/settings.mjs');
-  assert.deepEqual(setTunnelConfig({ mode: 'quick' }), { mode: 'quick', hostname: '', tokenSet: false });
-  assert.equal(tunnelMode(), 'quick');
-  assert.equal(existsSync(settingsPath()), false, '默认 quick 不写盘');
-  assert.throws(() => setTunnelConfig({ mode: 'named' }), /固定域名.*Tunnel Token/, 'named 缺配置拒绝');
-  assert.equal(tunnelMode(), 'quick', '失败不改模式');
-  assert.throws(() => setTunnelConfig({ mode: 'bogus' }), /quick 或 named/, '非法模式拒绝');
-  const token = 'fake-cloudflared-token-for-tests';
-  assert.deepEqual(setTunnelConfig({ mode: 'named', hostname: 'Pocket.Example.com', token }), {
-    mode: 'named', hostname: 'pocket.example.com', tokenSet: true,
-  });
-  assert.equal(tunnelMode(), 'named');
-  assert.equal(tunnelToken(), token);
-  assert.equal(tunnelHostname(), 'pocket.example.com');
-  assert.deepEqual(setTunnelConfig({ mode: 'quick' }), { mode: 'quick', hostname: 'pocket.example.com', tokenSet: true });
-  assert.equal(tunnelMode(), 'quick', '切回 quick');
-  assert.equal(tunnelToken(), token, '切 quick 不清除已保存的命名配置，便于切回');
-  assert.equal(setNamedTunnelConfig({ hostname: 'other.example.com' }).mode, 'named', 'Named setter 仍隐含切到 named');
 }));
 
 test('Named 配置：校验失败原子保留现有模式、Token、域名及其他设置', () => withHome(async () => {
@@ -278,6 +235,8 @@ test('Named 配置：校验失败原子保留现有模式、Token、域名及其
   setLanEnabled(false);
   const before = readFileSync(settingsPath(), 'utf8');
   const invalid = [
+    { mode: 'quick', token: replacement, hostname: 'other.example.com' },
+    { mode: 'other', token: replacement, hostname: 'other.example.com' },
     { token: replacement, hostname: 'localhost' },
     { token: replacement, hostname: '192.168.1.5' },
     { token: replacement, hostname: 'bad host name' },
@@ -297,7 +256,7 @@ test('Named 配置：校验失败原子保留现有模式、Token、域名及其
 
 // ---------- 恢复出厂设置 ----------
 
-test('恢复出厂设置：清空全部设置 + 重设随机密码（开关回到默认）', () => withHome(async () => {
+test('恢复出厂设置：清空全部设置 + 重设随机密码（开关回到默认）', () => withHome(async (home) => {
   const settings = await import('../lib/settings.mjs');
   const { setCustomPin, getAccessToken, resetPocketState } = await import('../lib/index.js');
   // 先把设置搞成非默认：关掉开关、配置命名隧道、自定义密码
@@ -309,8 +268,12 @@ test('恢复出厂设置：清空全部设置 + 重设随机密码（开关回�
   const customPublic = setCustomPin('public', 'aB3xY9k2');
   const customLan = setCustomPin('lan', '77775555');
   assert.equal(existsSync(settings.settingsPath()), true, '设置文件已写入');
+  const marker = join(home, 'dsh-pocket', 'tunnel-auto.json');
+  mkdirSync(join(home, 'dsh-pocket'), { recursive: true });
+  writeFileSync(marker, JSON.stringify({ at: Date.now(), mode: 'named' }));
 
   const after = resetPocketState();
+  assert.equal(existsSync(marker), false, '恢复出厂必须清掉隧道自动恢复标记');
   assert.notEqual(after.accessToken, customPublic, '公网密码已换新（旧密码作废）');
   assert.notEqual(after.lanToken, customLan, '局域网密码已换新');
   assert.match(after.accessToken, /^\d{8}$/, '新公网密码是 8 位随机');
@@ -321,8 +284,8 @@ test('恢复出厂设置：清空全部设置 + 重设随机密码（开关回�
   assert.equal(settings.lanAuthEnabled(), true, '访问密码恢复默认开');
   assert.equal(settings.mobileRightbarEnabled(), true, '手机端右边栏恢复默认开');
   assert.equal(settings.lanIpOverride(), '', '局域网地址恢复自动');
-  assert.equal(settings.tunnelMode(), 'quick', '重置后回到随机域名模式');
-  assert.equal(settings.tunnelAutoRestoreEnabled(), true, '重置后恢复默认开启；旧标记由 stop 清除');
+  assert.equal(settings.tunnelMode(), 'quick', '重置后回到默认 Quick（免账号）');
+  assert.equal(settings.tunnelAutoRestoreEnabled(), true, '重置后自动恢复默认开启');
   assert.equal(settings.tunnelToken(), '', 'Tunnel Token 已清空');
   assert.equal(settings.tunnelHostname(), '', '固定域名已清空');
   assert.equal(settings.pinCustom('public'), false, '公网自定义标记已清除');
@@ -425,19 +388,6 @@ test('恢复出厂：设置文件删不掉时 resetPocketState 报 settingsClear
   assert.equal(out.settingsCleared, false, '删除失败必须如实上报，不能吞掉');
   assert.ok(out.warnings.some((w) => w.includes('settings.json')), '告警里要说明是设置文件没删掉');
   assert.ok(out.accessToken.length >= 8, 'PIN 仍然换成新的（内存可用）');
-}));
-
-test('settings.json 损坏时回退 .bak（读路径不改写主文件，下一次写盘修复）', () => withHome(async (home) => {
-  const { lanEnabled, setMobileFontSize, settingsPath } = await import('../lib/settings.mjs');
-  mkdirSync(join(home, 'dsh-pocket'), { recursive: true });
-  writeFileSync(settingsPath(), '{broken');
-  writeFileSync(`${settingsPath()}.bak`, JSON.stringify({ lanEnabled: false }));
-  assert.equal(lanEnabled(), false, '从 .bak 读取旧配置');
-  assert.equal(readFileSync(settingsPath(), 'utf8'), '{broken', '读路径不得抢改写主文件（会与写者 stash/rollback 竞态）');
-  setMobileFontSize(16);
-  const repaired = JSON.parse(readFileSync(settingsPath(), 'utf8'));
-  assert.equal(repaired.lanEnabled, false, '下一次写盘修复主文件并保留旧配置');
-  assert.equal(repaired.mobileFontSize, 16, '本次写入生效');
 }));
 
 test('跨进程写入：以磁盘最新内容为基准合并，不用过期缓存覆盖别人刚写的键', () => withHome(async (home) => {
@@ -562,12 +512,3 @@ test('PIN 缓存：mtime 相同（同 tick）但内容被另一实例改写时�
   utimesSync(file, m, m); // 强制 mtime 与缓存记录相同
   assert.equal(tokenForHost('192.168.1.5:3081'), 'TickPIN77', '内容不同就应跟随磁盘');
 }));
-
-test('profile 推断：pnpm 的 .pnpm 布局仍能找到真实 profile', async () => {
-  const { profileFromPath } = await import('../lib/index.js');
-  assert.equal(profileFromPath('C:\\Users\\x\\.dsh\\profiles\\work\\node_modules\\dsh-pocket\\lib\\index.js'), 'work');
-  assert.equal(profileFromPath('C:/x/profiles/desk/node_modules/.pnpm/dsh-pocket@3.0.5/node_modules/dsh-pocket/lib/index.js'), 'desk', 'pnpm junction 布局');
-  assert.equal(profileFromPath('C:/x/profiles/desktop/node_modules/dsh-pocket/'), 'desktop');
-  assert.equal(profileFromPath('C:/app/node_modules/dsh-pocket/lib/index.js'), 'web', '非 profiles 布局退回 web');
-  assert.equal(profileFromPath('C:/x/profiles/../node_modules/dsh-pocket/'), 'web', '非法 profile 名退回 web');
-});

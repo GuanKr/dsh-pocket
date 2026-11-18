@@ -171,22 +171,12 @@ export const LAYOUT_CSS = `/* ---------- mobile-only layout (narrow viewport AND
     grid-row: 1 !important;
   }
 
-  /* Host 0.2.2 mounts its own drawer backdrop (drawerMask, data-sidebar-mask)
-     as the frame's FIRST child. The mobile layer appends its own full-screen
-     backdrop at z1250 that owns dimming and tap-to-close, so the host mask is
-     only a second opaque layer here. Hiding it also keeps it out of the
-     hit-test: the old mobile rule gave the mask z1300 while the host's real
-     sidebar column sits at z71, so the mask covered the drawer — "tapping the
-     sidebar shows nothing, closing retracts a black layer first". */
-  html [data-mobile-nav="frame"] > [data-sidebar-mask] {
-    display: none !important;
-  }
-
   /* The sidebar column becomes a left drawer. It is addressed by its class
      suffix, not by :first-child: the host prepends its own drawer mask to the
      frame, so child 0 stopped being the sidebar (2026-11-09 host 0.2.2-rc.1).
-     The drawer hugs the sidebar content exactly (the wide sidebar carries an
-     inline width, ~280px): a fixed 92vw box would leave a white strip where the
+     The drawer
+     hugs the sidebar content exactly (the wide sidebar carries an inline
+     width, ~280px): a fixed 92vw box would leave a white strip where the
      container background shows beside the content.
      Closed state: translateX(-110%) — more than -100% of the max-content
      width — guarantees the whole drawer (and its shadow, had it one) leaves
@@ -195,27 +185,18 @@ export const LAYOUT_CSS = `/* ---------- mobile-only layout (narrow viewport AND
      visible along the left edge of the main UI. No box-shadow at all: the
      dimmed backdrop already separates drawer from content. */
   /* These legacy column rules stay armed on every host generation: the phone
-     owner prefers this drawer over the official overlay one (2026-09-13). Until
-     0.2.2 the host's own drawer shipped NO full-screen backdrop, so the
-     conversation beside it stayed hit-testable - the rejection reason. 0.2.2
-     added drawerMask, but ours is kept for the gesture layer and the stable
-     z contract; the host mask is hidden above.
-     Layering contract: this column is 1300 and the backdrop 1250 (base.css).
-     On 0.2.2 the host's native sidebarCol is z71 (not 1100), so both sit well
-     above it. The earlier value of 40 sat BELOW the old host's 1100: because
-     this same rule also forces position/inset/width on the element, the column
-     kept a correct-looking box while neither painting nor hit-testing, which is
-     the "all black, click anywhere closes" root cause. The backdrop we append
-     carries the dimming. */
+     owner prefers this drawer over the official overlay one (2026-09-13). The
+     host's own drawer ships NO full-screen backdrop, so the conversation beside
+     it stays hit-testable - the rejection reason.
+     Layering contract: this column is 1300 and the backdrop 1250 (base.css),
+     both deliberately above the host's native sidebarCol at 1100. The earlier
+     value of 40 sat BELOW that 1100: because this same rule also forces
+     position/inset/width on the element, the column kept a correct-looking box
+     while neither painting nor hit-testing, which is the "all black, click
+     anywhere closes" root cause. The backdrop we append carries the dimming. */
   [data-mobile-nav="frame"] > [class*="_sidebarCol"] {
     position: absolute !important;
     inset: 0 auto 0 0 !important;
-    /* 0.2.2 hides the closed column with visibility:hidden (its own drawer
-       keeps the subtree inert, so this does not restore focusability). Our
-       closed state is the -110% transform below; forcing visibility keeps the
-       open/close slide visible instead of popping the drawer in at the state
-       flip, which is also what the swipe follow needs mid-stroke. */
-    visibility: visible !important;
     /* !important is load-bearing: the host ships
        [data-dsh-frame] [data-pane="sidebar"] { width: min(88vw, 320px) !important }
        under (max-width: 768px), which at 390px resolves to a flat 320px and
@@ -336,7 +317,7 @@ export const LAYOUT_CSS = `/* ---------- mobile-only layout (narrow viewport AND
      a min(88vw, 280px) column translated -110% of its own width, i.e. -308px
      at 390px. The gesture layer never depended on this rule - it writes an
      inline transform !important - so only the CSS-driven click paths regressed. */
-  [data-mobile-nav="frame"][data-sidebar-collapsed] > [class*="sidebarCol"] {
+  [data-mobile-nav="frame"][data-sidebar-collapsed] > :first-child {
     width: min(88vw, 280px) !important;
     transform: translateX(-110%) !important;
   }
@@ -350,7 +331,7 @@ export const LAYOUT_CSS = `/* ---------- mobile-only layout (narrow viewport AND
      overflow:hidden drawer to scrollLeft=102, and every static child (plus the
      fixed overlay) shifts 102px off-screen. With transform:none the overlay is
      viewport-anchored: it dims the full screen and the sheet sits at left:8. */
-  [data-mobile-nav="frame"]:not([data-sidebar-collapsed]) > [class*="sidebarCol"] {
+  [data-mobile-nav="frame"]:not([data-sidebar-collapsed]) > :first-child {
     transform: none !important;
   }
 
@@ -2225,6 +2206,19 @@ export const LAYOUT_CSS = `/* ---------- mobile-only layout (narrow viewport AND
        无实害；findHorizontalScroller 对 overflow-x 容器让位。 */
     overflow-x: auto !important;
   }
+  /* 宿主给标题簇挂了一条渐隐 mask（.an3WzG_titleCluster 的 mask-image:
+     linear-gradient(to left, transparent calc(.3 * var(--title-cluster-fade)),
+     #000 var(--title-cluster-fade))，实测 --title-cluster-fade=20px）。mask 的
+     盒子只覆盖簇自身的 border box，画在盒外的绝对定位子节点会被整体 mask 成
+     全透明——toggle 钉在 header 的 left:8（簇从 x=36 起），整颗按钮就这样消失，
+     elementFromPoint(22,12) 也只拿到 titleRow（2026-11-17 手机端报「左上角的
+     按钮没有了」；实测只把这条 mask 去掉，按钮立刻恢复绘制与命中）。手机档关掉
+     渐隐：右端那个 utility 座位在本插件里是空的，渐隐在这只剩副作用，还会把
+     files 按钮右缘一起咬淡。 */
+  [data-mobile-nav="frame"] [data-phase] header [class*="_titleCluster"] {
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+  }
   [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]) [class*="_titleCluster"] > [class*="_crumbs"] {
     /* 标题改成自适应：面包屑条吃掉动作区之外的剩余宽度，标题多长就显示多少，
        装不下时由每一段自己的滑动窗口（见下）横向滑。min-width 保底 4 字，
@@ -3818,7 +3812,7 @@ export const LAYOUT_CSS = `/* ---------- mobile-only layout (narrow viewport AND
      "Mbwy4a_headerActions" 的前缀子串（pitfalls §哈希子串：前缀重叠片段用 :not
      防误伤），少了这个 :not 就会把动作行的 padding 一起改成 10px 8px 0 12px。 */
   @media (max-width: 767px) and (pointer: coarse) {
-    [data-mobile-nav="frame"] [data-question-key][class*="_frame"] {
+    [data-mobile-nav="frame"] [data-question-key] [class*="_frame"] {
       padding-left: var(--dsh-composer-side-clearance, 16px) !important;
       padding-right: var(--dsh-composer-side-clearance, 16px) !important;
     }
@@ -3993,7 +3987,7 @@ export const LAYOUT_CSS = `/* ---------- mobile-only layout (narrow viewport AND
   [data-mobile-nav="frame"][data-mobile-nav-question-full] [data-mobile-nav="question-expand"] .dsh-web-mobile-question-collapse {
     display: block;
   }
-  [data-mobile-nav="frame"][data-mobile-nav-question-full] [data-question-key][class*="_frame"] {
+  [data-mobile-nav="frame"][data-mobile-nav-question-full] [data-question-key] [class*="_frame"] {
     --dsha-mobile-question-band: calc(
       var(--dsha-mobile-visible-vh) - var(--mobile-nav-header-h) - var(--dsha-mobile-question-reserve, 0px)
     );

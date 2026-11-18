@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "Pocket access",
-    "description": "One package, one settings page: scan a PIN and drive the DSH on your desktop from your phone, over LAN or a named tunnel. A no-op on desktop."
+    "description": "Scan once to pair and control your desktop DSH live from your phone over LAN, an account-free Quick Tunnel, or a named Cloudflare tunnel, with persistent device sessions.",
+    "detail": "docs/DETAIL.md"
   }
 }

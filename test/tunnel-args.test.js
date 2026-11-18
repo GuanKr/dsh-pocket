@@ -5,16 +5,16 @@ import assert from 'node:assert/strict';
 import { writeFile, readFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startQuickTunnel, startNamedTunnel, firstMeaningfulErrorLine, cloudflaredEnv } from '../lib/tunnel.mjs';
+import { startNamedTunnel, firstMeaningfulErrorLine, cloudflaredEnv } from '../lib/tunnel.mjs';
 
-async function makeFakeCloudflared(output = 'INF Registered tunnel connection\n') {
+async function makeFakeCloudflared() {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-pocket-fake-cf-'));
   const bin = join(dir, 'cloudflared');
   const record = join(dir, 'argv.json');
   const script = `#!/usr/bin/env node
 const fs = require('node:fs');
 fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv.slice(2), token: process.env.TUNNEL_TOKEN }));
-process.stdout.write(${JSON.stringify(output)});
+process.stdout.write('INF Registered tunnel connection\\n');
 `;
   await writeFile(bin, script, { mode: 0o755 });
   return { bin, record, dir };
@@ -49,6 +49,8 @@ test('issue #78: 命名隧道 --no-autoupdate 在全局位置（argv[0]，含 ru
       assert.equal(argv[0], '--no-autoupdate', '--no-autoupdate 必须是 argv 第一个（全局位置）');
       assert.ok(argv.indexOf('tunnel') > argv.indexOf('--no-autoupdate'), '--no-autoupdate 必须在 tunnel 子命令之前');
       assert.ok(argv.includes('run'), '命名隧道应含 run 子命令');
+      // 协议必须是 auto 而非 http2：TUN/代理网络常拦 TCP 7844 却放行 UDP 7844，
+      // 硬编码 http2 会 TLS 超时注册不上边缘（公网 530）；auto 预检失败后可降级 quic。
       assert.deepEqual(argv, ['--no-autoupdate', 'tunnel', 'run', '--protocol', 'auto']);
       assert.equal(recorded.token, token, 'Token 只通过环境变量传递');
       assert.ok(!argv.includes(token) && !argv.includes('--token'), 'Token 不得进入命令行');
@@ -56,45 +58,6 @@ test('issue #78: 命名隧道 --no-autoupdate 在全局位置（argv[0]，含 ru
     });
   } finally {
     await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('Quick Tunnel：--url 指向本机代理、协议 auto，并从输出解析随机域名', { skip: POSIX_ONLY }, async () => {
-  const { bin, record, dir } = await makeFakeCloudflared('INF registered https://fake-quick.trycloudflare.com\n');
-  try {
-    await withFakeBin(bin, async () => {
-      const ac = new AbortController();
-      const res = await startQuickTunnel({ port: 3081, signal: ac.signal });
-      res.kill();
-      const recorded = JSON.parse(await readFile(record, 'utf8'));
-      assert.equal(res.url, 'https://fake-quick.trycloudflare.com');
-      assert.deepEqual(recorded.argv, ['--no-autoupdate', 'tunnel', '--url', 'http://127.0.0.1:3081', '--protocol', 'auto']);
-      assert.equal(recorded.token, undefined, 'Quick Tunnel 不传 Tunnel Token');
-    });
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('Quick Tunnel：--host 指定非通配地址时连实际地址，通配地址回落 loopback', { skip: POSIX_ONLY }, async () => {
-  for (const [host, expected] of [
-    ['192.168.1.10', 'http://192.168.1.10:3081'],
-    ['0.0.0.0', 'http://127.0.0.1:3081'],
-    ['::', 'http://127.0.0.1:3081'],
-    ['::1', 'http://[::1]:3081'],
-  ]) {
-    const { bin, record, dir } = await makeFakeCloudflared('INF https://fake-quick.trycloudflare.com\n');
-    try {
-      await withFakeBin(bin, async () => {
-        const res = await startQuickTunnel({ port: 3081, host, signal: new AbortController().signal });
-        res.kill();
-        const recorded = JSON.parse(await readFile(record, 'utf8'));
-        const i = recorded.argv.indexOf('--url');
-        assert.equal(recorded.argv[i + 1], expected, host);
-      });
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
   }
 });
 

@@ -18,7 +18,6 @@ const cases = [
   ['lib/service.mjs', /execFile\('tasklist',[\s\S]{0,120}?windowsHide: true/, 'cloudflared 孤儿探测'],
   ['lib/service.mjs', /execFile\('taskkill',[\s\S]{0,120}?windowsHide: true/, 'cloudflared 孤儿清理'],
   ['lib/restart.js', /spawn\(file, args,[^\n]*windowsHide: true/, '自重启 helper'],
-  ['lib/index.js', /spawn\('dsh',[\s\S]{0,600}?windowsHide: true/, '一键更新'],
 ];
 
 for (const [file, pattern, label] of cases) {

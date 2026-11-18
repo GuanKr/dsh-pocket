@@ -1,16 +1,30 @@
-// dsh-pocket 设置页签 RPC 契约（client 与 host 共享）
+// dsh-pocket 设置页签与移动端 RPC 契约（client 与 host 共享，与 src/shared/protocol.ts 保持一致）
+
 export const POCKET_RPC_CHANNEL = '/dsh-pocket';
+export const POCKET_PING_PATH = '/__dsh-pocket/ping';
+
 export const MOBILE_RIGHTBAR_ATTRIBUTE = 'data-dsh-pocket-mobile-rightbar';
 export const MOBILE_RIGHTBAR_EVENT = 'dsh-pocket:mobile-rightbar';
 export const MOBILE_PINCH_ZOOM_ATTRIBUTE = 'data-dsh-pocket-pinch-zoom';
 export const MOBILE_PINCH_ZOOM_EVENT = 'dsh-pocket:mobile-pinch-zoom';
-// 移动端独立字号（2026-10-18）：宿主把「字号大小」写在 body 的
-// --dsh-content-font-size 上，手机布局下只覆盖这一个轴，桌面布局不受影响。
+
+// 移动端独立字号：宿主把「字号大小」写在 body 的 --dsh-content-font-size 上，
+// 手机布局下只覆盖这一个轴，桌面布局不受影响。
 export const MOBILE_FONT_ATTRIBUTE = 'data-dsh-pocket-mobile-font';
 export const MOBILE_FONT_EVENT = 'dsh-pocket:mobile-font-size';
 export const MOBILE_FONT_SIZE_VAR = '--dsh-pocket-mobile-font-size';
 export const MOBILE_FONT_MIN = 12;
 export const MOBILE_FONT_MAX = 22;
+
+// 移动端工作区文件链接点击预览开关（抽屉底部代码预览）
+export const MOBILE_FILE_PREVIEW_ATTRIBUTE = 'data-dsh-pocket-file-preview';
+export const MOBILE_FILE_PREVIEW_EVENT = 'dsh-pocket:mobile-file-preview';
+
+/**
+ * @typedef {'lan' | 'public'} PocketAccessChannel
+ * @typedef {'loopback' | 'lan' | 'public'} PocketOriginClass
+ * @typedef {'pair' | 'pin'} PocketAuthMethod
+ */
 
 export const POCKET_ENDPOINTS = Object.freeze({
   status: 'pocket.status',
@@ -18,7 +32,6 @@ export const POCKET_ENDPOINTS = Object.freeze({
   tunnelStop: 'tunnel.stop',
   tunnelSetConfig: 'tunnel.setConfig',
   version: 'pocket.version',
-  update: 'pocket.update',
   restart: 'pocket.restart',
   lanTokenRefresh: 'token.lanRefresh',
   lanAuthSetEnabled: 'lanAuth.setEnabled',
@@ -27,14 +40,28 @@ export const POCKET_ENDPOINTS = Object.freeze({
   mobileRightbarSetEnabled: 'mobile.rightbar.setEnabled',
   mobilePinchZoomSetEnabled: 'mobile.pinchZoom.setEnabled',
   mobileFontSetSize: 'mobile.font.setSize',
+  mobileFilePreviewSetEnabled: 'mobile.filePreview.setEnabled',
   pinSetCustom: 'pin.setCustom',
   pocketReset: 'pocket.reset',
-  // 移动端「复制文件内容」（issue #17）：手机经此 RPC 让主机读取文件正文，
-  // 再写入剪贴板——因为手机无法直接打开电脑上的文件。
+  // 移动端文件读取：手机经此 RPC 让主机安全读取工作区内文件正文（供预览抽屉与复制使用）
   fileRead: 'pocket.fileRead',
+  // 代理侧缓存用量与清空
+  cacheStats: 'pocket.cache.stats',
+  cacheClear: 'pocket.cache.clear',
+  // v4.0 一步扫码配对与设备级独立授权管理
+  pairingIssue: 'pairing.issue',
+  devicesList: 'devices.list',
+  devicesRename: 'devices.rename',
+  devicesRevoke: 'devices.revoke',
+  devicesRevokeAll: 'devices.revokeAll',
 });
 
-/** 语义化版本比较：a > b 返回正数，相等 0，a < b 负数（数字段 + 预发布后缀）。 */
+/**
+ * 语义化版本比较：a > b 返回正数，相等 0，a < b 负数（数字段 + 预发布后缀）。
+ * @param {string | number} a
+ * @param {string | number} b
+ * @returns {number}
+ */
 export function compareVersions(a, b) {
   const pa = String(a).replace(/^[vV]/, '').split('.');
   const pb = String(b).replace(/^[vV]/, '').split('.');
@@ -50,7 +77,6 @@ export function compareVersions(a, b) {
   if (!aPre && !bPre) return 0;
   if (!aPre) return 1;
   if (!bPre) return -1;
-  // 逐段比较：数字段按数值、文本段按字典序
   const aParts = aPre.slice(1).split('.');
   const bParts = bPre.slice(1).split('.');
   const len = Math.max(aParts.length, bParts.length);
@@ -60,27 +86,18 @@ export function compareVersions(a, b) {
     if (ax === bx) continue;
     const aNum = /^\d+$/.test(ax);
     const bNum = /^\d+$/.test(bx);
-    if (aNum && bNum) return Number(ax) - Number(bx); // 数值比较
-    // semver：数字标识符优先级低于字母数字标识符（1.0.0-1 < 1.0.0-alpha）
+    if (aNum && bNum) return Number(ax) - Number(bx);
     if (aNum) return -1;
     if (bNum) return 1;
-    return ax < bx ? -1 : 1; // 字典序
+    return ax < bx ? -1 : 1;
   }
   return 0;
 }
 
-/** 归一化 git 仓库 URL 以便比较：去 git+ 前缀、.git 后缀、尾斜杠，统一小写。 */
-export function normalizeRepoUrl(u) {
-  return String(u ?? '').trim().toLowerCase().replace(/^git\+/, '').replace(/\/+$/, '').replace(/\.git$/, '');
-}
-
-/** 两仓库是否同源（都非空且归一化后相等）。fork/分支安装返回 false → 不走 npm 更新。 */
-export function isSameRepo(a, b) {
-  const na = normalizeRepoUrl(a);
-  return na !== '' && na === normalizeRepoUrl(b);
-}
-
-/** 浏览器可见的状态字段（无敏感信息；含二维码 data URL）。 */
+/**
+ * 浏览器可见的状态字段（无敏感信息；含二维码 data URL 及可选预检/端口偏移/预览开关）。
+ * @param {Record<string, any> | null | undefined} s
+ */
 export function redactStatus(s) {
   return {
     proxyRunning: s?.proxyRunning === true,
@@ -93,7 +110,12 @@ export function redactStatus(s) {
     tunnelUrl: s?.tunnelUrl ?? null,
     tunnelQr: s?.tunnelQr ?? null,
     tunnelState: s?.tunnelState ?? { phase: 'idle' },
-    tunnelConfig: s?.tunnelConfig ?? { mode: 'quick', hostname: '', tokenSet: false },
+    tunnelConfig: s?.tunnelConfig ?? { mode: 'named', hostname: '', tokenSet: false },
     dshPort: s?.dshPort ?? null,
+    ...(s?.portShifted !== undefined ? { portShifted: Boolean(s.portShifted) } : {}),
+    ...(s?.preflight !== undefined ? { preflight: s.preflight } : {}),
+    ...(s?.mobileFilePreviewEnabled !== undefined
+      ? { mobileFilePreviewEnabled: s.mobileFilePreviewEnabled !== false }
+      : {}),
   };
 }

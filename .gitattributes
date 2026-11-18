@@ -1,0 +1,13 @@
+# Enforce LF across platforms for deterministic dual-chunk builds and anchor contracts.
+client/build.mjs text eol=lf
+client/client.js text eol=lf
+client/client.mobile.js text eol=lf
+client/*.ts text eol=lf
+client/*.tsx text eol=lf
+client/settings/** text eol=lf
+src/** text eol=lf
+client/mobile/upstream/** text eol=lf
+client/mobile/pocket/** text eol=lf
+client/mobile/*.ts text eol=lf
+client/mobile/*.tsx text eol=lf
+client/mobile/anchors.ts text eol=lf

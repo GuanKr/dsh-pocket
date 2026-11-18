@@ -3,8 +3,8 @@ import { DESKTOP_QUERY, MOBILE_QUERY } from './platform/breakpoints.ts'
 /**
  * Debug badge — ?mobile-nav-debug=1
  * Renders a live state overlay (URL, viewport, media queries, shell chrome,
- * aionui columns, genui cards, captured errors) so a phone-side repro can be
- * diagnosed without guessing. No-op unless the query param is present.
+ * genui cards, captured errors) so a phone-side repro can be diagnosed without
+ * guessing. No-op unless the query param is present.
  */
 
 /**
@@ -94,8 +94,6 @@ export function installDebugBadge(ctx: ClientContext): void {
         `mq≤1023 ${matchMedia(MOBILE_QUERY).matches}  mq≥1024 ${matchMedia(DESKTOP_QUERY).matches}`,
         `safeTop framePad ${frame === null ? 'n/a' : getComputedStyle(frame).paddingTop}  rightPanel ${rightPanel()}`,
         `css ${q('style[data-plugin-css*="mobile"]')}  frame ${!!frame}`,
-        `previewCol ${vis('[data-aionui-preview-col]')}  explorerCol ${vis('[data-aionui-explorer-col]')}`,
-        `previewOpen ${frame?.hasAttribute('data-aionui-preview-open') ?? '?'}  explorerOpen ${frame?.hasAttribute('data-aionui-explorer-open') ?? '?'}  previewFull ${frame?.hasAttribute('data-mobile-preview-full') ?? '?'}`,
         `header ${vis('[data-phase] header')}  composer ${q('textarea, [data-composer-input]')}`,
         `genui cards ${document.querySelectorAll('[data-genui]').length}  panel ${q('[data-genui-panel]')}`,
         `phase ${document.querySelector('[data-phase]')?.getAttribute('data-phase') ?? '?'}`,
@@ -131,14 +129,11 @@ export function installDebugBadge(ctx: ClientContext): void {
     const timer = setInterval(paint, 1500)
     document.body.appendChild(badge)
 
-    // Opt-in device beacon: the same readings are POSTed to the explicit
-    // ?beacon=<url> target so a phone-side repro can be read from the machine
-    // serving the page without anyone copying numbers off the screen.
-    // ?mobile-nav-debug alone must NOT send anything: Android Chrome 142+
-    // treats a loopback POST as Local Network Access and shows the "access
-    // other apps and services on this device" prompt, which looks like the
-    // page is probing the phone. no-cors + a string body keeps it a simple
-    // request (no preflight); a missing listener is ignored.
+    // Opt-in device beacon: the same readings are POSTed to a local listener
+    // (default http://127.0.0.1:3199/diag, override with ?beacon=<url>) so a
+    // phone-side repro can be read from the machine serving the page without
+    // anyone copying numbers off the screen. no-cors + a string body keeps it a
+    // simple request (no preflight); a missing listener is ignored.
     // Rects of the plugin's own header controls plus the host row they live in:
     // the phone-side position of the files opener is what a "not pinned to the
     // top-right corner" report is about, and it cannot be measured headless.
@@ -156,15 +151,10 @@ export function installDebugBadge(ctx: ClientContext): void {
       `screen ${screen.width}x${screen.height} standalone ${matchMedia('(display-mode: standalone)').matches}`,
       `vv ${visualViewport === null ? 'n/a' : `${Math.round(visualViewport.width)}x${Math.round(visualViewport.height)}@${Math.round(visualViewport.offsetTop)}`}`,
     ].join('\n')
-    // Only an explicit, non-empty ?beacon=<url> opts in. An empty value is
-    // treated as absent: without a target there is nothing to POST to, and
-    // falling back to a loopback URL is exactly the LNA prompt above.
-    const beacon = params.get('beacon')
-    const beaconTimer = beacon === null || beacon === ''
-      ? 0
-      : setInterval(() => {
-        void fetch(beacon, { method: 'POST', mode: 'no-cors', body: payload() }).catch(() => {})
-      }, 2000)
+    const beacon = params.get('beacon') || 'http://127.0.0.1:3199/diag'
+    const beaconTimer = setInterval(() => {
+      void fetch(beacon, { method: 'POST', mode: 'no-cors', body: payload() }).catch(() => {})
+    }, 2000)
 
     return () => {
       window.removeEventListener('error', onError)

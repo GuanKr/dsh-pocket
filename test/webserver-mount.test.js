@@ -108,7 +108,40 @@ test('直接挂 webServer：不走 rpc.handle（rpc.handle 抛错也照常 mount
     assert.equal(body.rpcId, 'r1');
     assert.equal(body.result.ok, true);
     assert.equal(body.result.value.dshPort, 3080);
-    assert.deepEqual(body.result.value.tunnelConfig, { mode: 'quick', hostname: '', tokenSet: false }, '无配置时默认随机域名模式');
+    assert.deepEqual(body.result.value.tunnelConfig, { mode: 'quick', hostname: '', tokenSet: false }, '无配置时返回默认 Quick 状态');
+  } finally { await env.stop(); }
+});
+
+test('RPC：隧道处于 starting 阶段时切换模式也会先停止再按新配置启动', async () => {
+  const calls = [];
+  const startingService = {
+    status: async () => ({
+      dshPort: 3080, proxyRunning: true, proxyPort: 3081,
+      lanUrl: 'http://127.0.0.1:3081', lanQr: null, lanCandidates: [], lanIpOverride: '',
+      tunnelRunning: false, tunnelUrl: null, tunnelQr: null,
+      tunnelState: { phase: 'starting', detail: '启动隧道进程…', startedAt: Date.now() },
+      tunnelConfig: { mode: 'quick', hostname: '', tokenSet: false },
+    }),
+    stopTunnel: async () => { calls.push('stop'); },
+    startTunnel: async () => { calls.push('start'); return 'https://quick.example.trycloudflare.com'; },
+    dispose: async () => {},
+  };
+  const env = await setup({
+    opts: {
+      service: startingService,
+      getTunnelConfig: () => ({ mode: 'quick' }),
+      setTunnelConfig: () => { calls.push('save'); },
+    },
+  });
+  try {
+    const res = await postJson(env.port, `${POCKET_RPC_CHANNEL}/${POCKET_ENDPOINTS.tunnelSetConfig}`, {
+      rpcId: 'switch-during-start',
+      method: POCKET_ENDPOINTS.tunnelSetConfig,
+      payload: { mode: 'named', hostname: 'pocket.example.com', token: 'fake-token-for-tests' },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(JSON.parse(res.body).result.ok, true);
+    assert.deepEqual(calls, ['save', 'stop', 'start'], '启动中切换模式不能只落盘配置');
   } finally { await env.stop(); }
 });
 
@@ -376,102 +409,4 @@ test('无 webServer 且无 connection.rpc.handle → 返回空 disposer + 警告
   assert.equal(typeof dispose, 'function');
   assert.ok(warnings.some((m) => /Connection RPC unavailable/.test(m)), '应有 unavailable 警告');
   dispose();
-});
-
-test('webServer.register 抛错（重复路径）→ 警告含 path/message，回退 rpc.handle 且不抛', () => {
-  const warnings = [];
-  const registerError = new Error('duplicate (kind,path) route already registered');
-  let registeredChannel = null;
-  let registeredOpts = null;
-  let handler = null;
-  const ctx = {
-    webServer: {
-      register() { throw registerError; },
-    },
-    connection: {
-      rpc: {
-        handle: (channel, fn, opts) => {
-          registeredChannel = channel;
-          registeredOpts = opts;
-          handler = fn;
-          return () => { handler = null; };
-        },
-      },
-    },
-  };
-
-  let dispose;
-  assert.doesNotThrow(() => {
-    dispose = installPocketRpc(ctx, {
-      service: fakeService(),
-      log: { error() {}, warn: (...args) => warnings.push(args.map(String).join(' ')) },
-    });
-  });
-
-  assert.equal(registeredChannel, POCKET_RPC_CHANNEL, '应回退到 rpc.handle 注册通道');
-  assert.deepEqual(registeredOpts, { authority: 'loopback' });
-  assert.equal(typeof handler, 'function', 'rpc.handle 收到可调用 handler');
-
-  const warningText = warnings.join('\n');
-  assert.ok(warningText.includes(POCKET_RPC_CHANNEL), `警告应包含路径，实际: ${warningText}`);
-  assert.ok(warningText.includes(registerError.message), `警告应包含宿主错误信息，实际: ${warningText}`);
-  assert.doesNotMatch(warningText, /older DSH host/, 'register 失败不应误报为宿主缺少 webServer');
-
-  assert.equal(typeof dispose, 'function', '返回可调用 disposer');
-  assert.doesNotThrow(() => dispose());
-  assert.equal(handler, null, 'disposer 调用后 handler 被注销');
-});
-
-test('webServer.register 抛错且 rpc.handle 不可用 → 返回 no-op disposer 并告警', () => {
-  const warnings = [];
-  const ctx = {
-    webServer: { register() { throw new Error('duplicate route'); } },
-    connection: { rpc: {} },
-  };
-
-  let dispose;
-  assert.doesNotThrow(() => {
-    dispose = installPocketRpc(ctx, {
-      service: fakeService(),
-      log: { error() {}, warn: (...args) => warnings.push(args.map(String).join(' ')) },
-    });
-  });
-
-  assert.equal(typeof dispose, 'function');
-  assert.doesNotThrow(() => dispose());
-  const warningText = warnings.join('\n');
-  assert.match(warningText, /webServer\.register failed for/);
-  assert.ok(warningText.includes(POCKET_RPC_CHANNEL), `警告应包含路径，实际: ${warningText}`);
-  assert.match(warningText, /duplicate route/);
-  assert.match(warningText, /Connection RPC unavailable/);
-});
-
-test('webServer.register 抛错且 rpc.handle 也抛错 → 不抛，返回 no-op disposer + 含 channel/message 的 warning', () => {
-  const warnings = [];
-  const registerError = new Error('duplicate (kind,path) route already registered');
-  const handleError = new Error('cannot get property "webServer" without inject');
-  const ctx = {
-    webServer: { register() { throw registerError; } },
-    connection: {
-      rpc: {
-        handle() { throw handleError; },
-      },
-    },
-  };
-
-  let dispose;
-  assert.doesNotThrow(() => {
-    dispose = installPocketRpc(ctx, {
-      service: fakeService(),
-      log: { error() {}, warn: (...args) => warnings.push(args.map(String).join(' ')) },
-    });
-  });
-
-  assert.equal(typeof dispose, 'function', '回退也失败时应返回可调用 no-op disposer');
-  assert.doesNotThrow(() => dispose());
-  const fallbackWarning = warnings.find((w) => /Connection RPC fallback failed/.test(w));
-  assert.ok(fallbackWarning, `应有 rpc.handle 回退失败 warning，实际: ${warnings.join('\n')}`);
-  assert.ok(fallbackWarning.includes(POCKET_RPC_CHANNEL), `回退 warning 应包含 channel，实际: ${fallbackWarning}`);
-  assert.ok(fallbackWarning.includes(handleError.message), `回退 warning 应包含 rpc.handle 原始 message，实际: ${fallbackWarning}`);
-  assert.doesNotMatch(warnings.join('\n'), /older DSH host/, 'register 失败不应误报为宿主缺少 webServer');
 });

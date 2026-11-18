@@ -80,12 +80,12 @@ test('issue #90：访问 PIN 必须用 CSPRNG 生成，不得回退到 Math.rand
   assert.ok(seen.size >= 199, `200 次采样应基本互不相同，实际 ${seen.size} 个不同值`);
 }));
 
-test('登录页凭据语义：LAN、Named 和自定义公网 PIN 可保存；Quick 自动 PIN 标记为临时', () => withTempHome(async () => {
+test('登录页凭据语义：LAN、Named 和自定义公网 PIN 可保存；Quick 非自定义 PIN 为临时', () => withTempHome(async () => {
   setLanIpOverride('');
   setPinCustom('public', false);
 
   assert.equal(credentialKindForHost('192.168.1.5:3081'), 'persistent', 'LAN 自动 PIN 持久到手动刷新');
-  assert.equal(credentialKindForHost('pocket.example.com'), 'ephemeral', '默认 Quick 的自动 PIN 每次开启轮换');
+  assert.equal(credentialKindForHost('pocket.example.com'), 'ephemeral', 'Quick 公网 PIN 每次开启/自愈轮换，不应保存');
 
   setPinCustom('public', true);
   assert.equal(credentialKindForHost('pocket.example.com'), 'persistent', '自定义公网 PIN 长期复用');
@@ -99,15 +99,19 @@ test('登录页凭据语义：LAN、Named 和自定义公网 PIN 可保存；Qui
 }));
 
 for (const custom of [false, true]) {
-  test(`登录页凭据语义：旧 quick 配置按 Quick 语义分类（自定义=${custom}）`, () => withTempHome(async () => {
+  test(`登录页凭据语义：quick 公网 PIN 的持久性跟随自定义标记（自定义=${custom}）`, () => withTempHome(async () => {
     const dir = join(tmpHome, 'dsh-pocket');
     mkdirSync(dir, { recursive: true });
     const file = join(dir, 'settings.json');
     const legacy = JSON.stringify({ tunnelMode: 'quick', publicPinCustom: custom });
     writeFileSync(file, legacy);
-    assert.equal(credentialKindForHost('pocket.example.com'), custom ? 'persistent' : 'ephemeral', '公网 Host 按自定义标记决定');
+    assert.equal(
+      credentialKindForHost('pocket.example.com'),
+      custom ? 'persistent' : 'ephemeral',
+      custom ? '自定义 PIN 不轮换，可保存' : '自动轮换 PIN 不应保存',
+    );
     for (const host of ['192.168.1.5:3081', '100.64.0.1:3081', '127.0.0.1:3081']) {
-      assert.equal(credentialKindForHost(host), 'persistent', 'LAN/loopback 始终持久');
+      assert.equal(credentialKindForHost(host), 'persistent', 'LAN / loopback 始终持久');
     }
     assert.equal(readFileSync(file, 'utf8'), legacy, '凭据分类不改写旧配置');
   }));

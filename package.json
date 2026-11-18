@@ -1,7 +1,7 @@
 {
   "name": "dsh-pocket",
-  "description": "把 DeepSeek Harness 装进你的口袋：一个包、一个设置页，手机扫码即同步访问电脑上的 DSH（局域网 + 公网，实时同屏）。",
-  "icon": "assets/icon.png",
+  "description": "把 DeepSeek Harness 装进你的口袋：一个包、一个设置页，手机扫码即同步访问电脑上的 DSH（局域网 + Quick/固定域名公网，实时同屏）。",
+  "icon": "assets/icon.svg",
   "type": "module",
   "main": "lib/index.js",
   "bin": {
@@ -12,6 +12,7 @@
       "default": "./lib/index.js"
     },
     "./client": "./client/client.js",
+    "./icon": "./assets/icon.svg",
     "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
@@ -19,8 +20,8 @@
     "bin",
     "lib",
     "client",
-    "scripts",
     "assets",
+    "docs",
     "locale",
     "cordis.patch.yml",
     "README.md",
@@ -28,16 +29,26 @@
     "NOTICE.md"
   ],
   "scripts": {
+    "build": "node client/build.mjs",
     "build:client": "node client/build.mjs",
+    "typecheck": "tsc --noEmit",
     "test": "node --test --test-timeout=30000 \"test/*.test.js\"",
-    "test:local": "node --test --test-timeout=300000 \"test/local/*.test.js\""
+    "test:local": "node --test --test-timeout=300000 \"test/local/*.test.js\"",
+    "anchors:dump": "node scripts/dump-host-classes.mjs",
+    "anchors:gen": "node scripts/gen-anchors.mjs",
+    "test:anchors": "node --test --test-timeout=300000 test/local/anchors-live.test.js",
+    "anchors:report": "node scripts/anchor-report.mjs",
+    "anchors:rename": "node scripts/anchor-rename.mjs"
   },
   "dependencies": {
     "qrcode": "^1.5.4",
     "qrcode-terminal": "^0.12.0"
   },
   "devDependencies": {
+    "@types/node": "^22.20.5",
+    "@types/react": "^18.3.31",
     "esbuild": "^0.25.9",
+    "typescript": "^5.9.3",
     "ws": "^8.18.0"
   },
   "peerDependencies": {
@@ -45,7 +56,7 @@
   },
   "engines": {
     "node": ">=22",
-    "dsh": "^0.2.2-rc.1"
+    "dsh": "^0.2.0-rc.1"
   },
   "license": "GPL-2.0",
   "keywords": [
@@ -84,7 +95,7 @@
     "access": "public",
     "registry": "https://registry.npmjs.org/"
   },
-  "version": "3.0.12-local.1",
+  "version": "4.0.1-local.1",
   "allowScripts": {
     "esbuild@0.25.12": true
   }

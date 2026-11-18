@@ -8,6 +8,10 @@
 // 座位，该 phase 依赖 openState === "loading"；这个 'loading' 没人接手，座位永久不可见。
 // 用户实际跑 iOS 主屏 PWA：页面冻结后 socket 已死但 readyState 仍为 1，连断线事件都没有，
 // 所以首版「靠断线证据」的判据在本机上失效，现已改为「页面恢复 / 结构性矛盾 / 超长 loading」。
+//
+// 2026-11-12（评审 §3.3：断线感知 < 3s）追加后半段：同一个「socket 死得无声无息」的事实
+// 也否掉了旧的链路看门狗（状态判据连续 12s 为 down 才重连，对静默断线完全无感）。现在
+// 状态快照与前台探活并行，判定/退避在 createLinkLiveness 里。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -20,14 +24,31 @@ const {
   HARD_STUCK_MS,
   MAX_REPAIR_ATTEMPTS,
   FREEZE_GAP_MS,
+  createLinkLiveness,
+  LINK_PING_MS,
+  LINK_TICK_MS,
+  LINK_PROBE_TIMEOUT_MS,
+  LINK_BACKOFF_MS,
+  classifyLink,
+  LINK_PROBE_RETRY_MS,
+  LINK_HOST_STUCK_MS,
+  LINK_COLD_STUCK_MS,
+  LINK_BANNER_GRACE_MS,
+  LINK_BANNER_BACK_MS,
 } = await import('../client/mobile/settling-watchdog.mjs');
 
-const apply = readFileSync(new URL('../client/mobile/mobile-apply.tsx', import.meta.url), 'utf8');
-// POCKET_EXTRA_CSS 的模板字面量正文：从声明处的第一个反引号到下一个反引号。
-const cssStart = apply.indexOf('const POCKET_EXTRA_CSS');
-const cssOpen = apply.indexOf('`', cssStart);
-const css = apply.slice(cssOpen + 1, apply.indexOf('`', cssOpen + 1));
-const bundle = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+const extraStyles = readFileSync(
+  new URL('../client/mobile/pocket/extra-styles.css.ts', import.meta.url),
+  'utf8',
+);
+const linkAndSettling = readFileSync(
+  new URL('../client/mobile/pocket/link-and-settling.ts', import.meta.url),
+  'utf8',
+);
+const cssStart = extraStyles.indexOf('export const POCKET_EXTRA_CSS');
+const cssOpen = extraStyles.indexOf('`', cssStart);
+const css = extraStyles.slice(cssOpen + 1, extraStyles.indexOf('`', cssOpen + 1));
+const bundle = readFileSync(new URL('../client/client.mobile.js', import.meta.url), 'utf8');
 
 const DOWN = { down: true, usable: false };
 const UP = { down: false, usable: true };
@@ -229,10 +250,10 @@ test('mobile-apply：CSS 兜底规则存在且压过宿主的 visibility:hidden'
     '内嵌会话体的 settling 也要还原（同一个 visibility:hidden 的另一半）');
 });
 
-test('mobile-apply：看门狗走 armOnNarrow 且清理全部订阅与标记', () => {
-  const start = apply.indexOf("armOnNarrow('dsh-pocket: settling watchdog");
+test('link-and-settling：看门狗走 armOnNarrow 且清理全部订阅与标记', () => {
+  const start = linkAndSettling.indexOf("armOnNarrow('dsh-pocket: settling watchdog");
   assert.ok(start > 0, '看门狗必须包在 armOnNarrow 里（宽屏桌面布局不掺和）');
-  const body = apply.slice(start, apply.indexOf('\n  }, ', start));
+  const body = linkAndSettling.slice(start, linkAndSettling.indexOf("armOnNarrow('dsh-pocket: link watchdog", start));
   assert.ok(body.includes('guard.decide('), '判定必须委托纯模块');
   assert.ok(body.includes('typeof session?.resync !== ') && body.includes("'function'"),
     'resync 必须有 typeof 守卫，宿主形状变化就跳过');
@@ -248,8 +269,6 @@ test('mobile-apply：看门狗走 armOnNarrow 且清理全部订阅与标记', (
   assert.ok(body.includes('timers.clear()'), '清理时必须清掉计时器');
   assert.ok(body.includes('guard.reset()'), '清理时必须重置判定状态');
   assert.ok(body.includes('removeAttribute(STALE_ATTR)'), '清理时必须摘掉标记');
-  // 父子会话同时挂着时，靠 retainedBy.mainView 反推会认错人，必须按 root 自带的
-  // 会话标识定位；内嵌会话体（data-content-phase）也要能被扫到。
   assert.ok(body.includes('data-conversation-session'), '会话 id 必须从这个 root 自己读');
   assert.ok(body.includes('data-content-phase="settling"'), '内嵌会话体的 settling 也要扫到');
 });
@@ -259,4 +278,172 @@ test('bundle：构建产物包含看门狗与 CSS 兜底（防止改了源码忘
   assert.ok(bundle.includes('settling watchdog'), 'bundle 必须包含看门狗');
   assert.ok(/\[data-phase="settling"\]\[data-dshp-settling-stale\]/.test(bundle),
     'bundle 里的 CSS 规则必须与源码一致');
+});
+
+// ---- 链路探活（2026-11-12）----
+//
+// 全部用假时钟（外部时刻），不碰 DOM：要断言的是「多快发现、多快重连、退避多远」，
+// 这三件事直接决定用户盯着死页面等多久。
+
+test('createLinkLiveness：前台按节拍探活，in-flight 期间不重发，后台不探', () => {
+  const l = createLinkLiveness();
+  assert.equal(l.shouldProbe(0, true), true, '前台首轮立即探活');
+  assert.equal(l.shouldProbe(0, true), false, '上一发还没回就不许再发');
+  l.noteProbe(true, 10);
+  assert.equal(l.shouldProbe(LINK_PING_MS - 1, true), false, '没到节拍不探');
+  assert.equal(l.shouldProbe(LINK_PING_MS, true), true, '到节拍就探');
+  l.noteProbe(true, LINK_PING_MS + 10);
+  assert.equal(l.shouldProbe(LINK_PING_MS * 2, false), false, '后台不探活（定时器会被系统节流，也没意义）');
+  assert.deepEqual([LINK_PING_MS, LINK_TICK_MS, LINK_PROBE_TIMEOUT_MS], [1500, 500, 900], '探活常量');
+  // 判死要连续两次（不误拆），最坏感知因此比旧「一次判死」慢约 1s：仍远小于旧实现的 16s，
+  // 也仍在「用户还没开始怀疑页面死没死」的量级。
+  const worst = LINK_PING_MS + LINK_PROBE_TIMEOUT_MS * 2 + LINK_PROBE_RETRY_MS + LINK_TICK_MS;
+  assert.equal(worst < 4500, true, '最坏感知 ' + worst + 'ms 不超过 4.5s');
+});
+
+test('createLinkLiveness：一次探活失败只作证据，两次才拆链路', () => {
+  const l = createLinkLiveness();
+  l.noteState('up', 0);
+  assert.equal(l.isDown(), false);
+  l.noteProbe(false, 100);
+  assert.equal(l.isDown(), true, '探活没回应先按断线记账（横幅走这条）');
+  assert.equal(l.shouldForceReconnect(100, true), false, '不拿一次超时去拆一条可能还活着的链路');
+  l.noteProbe(false, 600);
+  assert.equal(l.shouldReconnect(600, true), true, '连续两次没回应才强制重连');
+});
+
+test('createLinkLiveness：快照说正常冲不掉探活证据（否则会来回翻转）', () => {
+  const l = createLinkLiveness();
+  l.noteProbe(false, 100);
+  for (let at = 200; at <= 2000; at += 500) l.noteState(false, at);
+  assert.equal(l.isDown(), true, '静默断线期间快照一直报 usable，不能因此放行');
+  l.noteProbe(true, 2100);
+  assert.equal(l.isDown(), false, '探活成功才清判定');
+});
+
+test('createLinkLiveness：快照报断线时，一次探活成功不能撤销判定', () => {
+  const l = createLinkLiveness();
+  l.noteState('up', 0);
+  l.noteState('down', 10);
+  assert.equal(l.isDown(), true);
+  l.noteProbe(true, 100);
+  assert.equal(l.isDown(), true, '宿主自己也认为断线时必须继续重连');
+  l.noteState('up', 200);
+  assert.equal(l.isDown(), false, '快照恢复即清除');
+});
+
+test('classifyLink：三态——宿主自己在连时不判死，读不到链路按在线处理', () => {
+  assert.equal(classifyLink({ hasGeneration: true, generation: { id: 1 } }), 'up');
+  // generation 已消失但 state 还是 connecting：宿主正在自己重连，绝不能判死（2026-11-17：
+  // 判死就会调 reconnect() 把它刚建的那条 socket 关掉，于是越重连越连不上）。
+  assert.equal(classifyLink({ hasGeneration: true, generation: undefined, state: 'connecting' }), 'connecting');
+  assert.equal(classifyLink({ hasGeneration: true, generation: undefined }), 'down');
+  assert.equal(classifyLink({ hasGeneration: false, state: 'disconnected' }), 'down');
+  assert.equal(classifyLink({ hasGeneration: false, state: 'connecting' }), 'connecting');
+  assert.equal(classifyLink({ hasGeneration: false }), 'up', '读不到链路（代际差异）不算断线证据');
+  assert.equal(classifyLink(undefined), 'up');
+});
+
+test('createLinkLiveness：冷启动不误报——首次连上之前既不判死也不重连', () => {
+  const l = createLinkLiveness();
+  // 实测：页面还在「Loading plugins…」时宿主快照就是 connecting，旧判据在这里立刻判死，
+  // 还会调 connection.reconnect() 跟首连抢跑，1s 内就弹一条「连接已断开」。
+  for (let at = 0; at < LINK_COLD_STUCK_MS; at += 500) {
+    l.noteState('connecting', at);
+    assert.equal(l.isDown(), false, '首次连上之前不出横幅');
+    assert.equal(l.shouldForceReconnect(at, true), false, '冷启动 ' + at + 'ms 不插手');
+  }
+  assert.equal(l.shouldForceReconnect(LINK_COLD_STUCK_MS, true), true,
+    '连首连都卡 30s 才补一次（安全网）');
+});
+
+test('createLinkLiveness：宿主自报断线不抢跑，卡住 15s 才补一次并退避', () => {
+  const l = createLinkLiveness();
+  l.noteState('up', 0);
+  l.noteState('connecting', 1000);
+  const hits = [];
+  for (let at = 1000; at <= 120000; at += 250) {
+    if (l.shouldForceReconnect(at, true)) hits.push(at);
+  }
+  // downSince = 1000。宿主自己重连的头 15s 里一次都不插手：旧实现每个 tick 都可能插一脚，
+  // 实测 4s 断网建了 3 条 socket、恢复被拖到 7s 以上（用户说的「一直重连、画面一直跳」）。
+  assert.deepEqual(hits.slice(0, 5), [16000, 20000, 28000, 43000, 73000],
+    '卡住之后才按 2/4/8/15/30s 退避补重连，仍封顶 30s');
+  assert.equal(hits.length, 6);
+  // 恢复后归零：下一轮断线重新等满 15s，而不是接着上一轮的 30s 退避。
+  l.noteState('up', 200000);
+  assert.equal(l.isDown(), false);
+  l.noteState('down', 200500);
+  assert.equal(l.shouldForceReconnect(200600, true), false, '恢复后仍然不抢跑');
+  assert.equal(l.shouldForceReconnect(200500 + LINK_HOST_STUCK_MS, true), true,
+    '下一轮断线重新等满 15s 才补');
+});
+
+test('createLinkLiveness：静默断线要连续两次探活失败才判死，之后按退避重连', () => {
+  const l = createLinkLiveness();
+  l.noteState('up', 0);
+  l.noteProbe(false, 100);
+  assert.equal(l.isDown(), true, '快照说在线但探活没回应 = 静默断线的第一条证据');
+  // 页面自己在忙（渲染大列表、批量批注）也会撞上 900ms 超时，一次没回应就去拆链路的话，
+  // 误判照样让用户看到「画面跳」——而这正是本轮要消灭的东西。
+  assert.equal(l.shouldForceReconnect(100, true), false, '一次没回应不拆链路');
+  l.noteProbe(false, 1600);
+  assert.equal(l.shouldForceReconnect(1600, false), false, '后台不重连');
+  const hits = [];
+  for (let at = 1600; at <= 20000; at += 250) {
+    if (l.shouldForceReconnect(at, true)) hits.push(at);
+  }
+  assert.deepEqual(hits, [1600, 5600, 13600], '连续两次判死后立即重连，之后按 2s/4s 递进');
+  l.reset();
+  assert.equal(l.isDown(), false);
+  assert.equal(l.shouldForceReconnect(200000, true), false, 'reset 后无断线判定');
+});
+
+test('createLinkLiveness：探活失败后用短间隔补问，不把感知时延拖成两个整周期', () => {
+  const l = createLinkLiveness();
+  assert.equal(l.shouldProbe(0, true), true, '前台首探');
+  l.noteProbe(false, 900);
+  assert.equal(l.shouldProbe(900 + LINK_PROBE_RETRY_MS - 1, true), false, '补问间隔没到不重发');
+  assert.equal(l.shouldProbe(900 + LINK_PROBE_RETRY_MS, true), true,
+    '失败后 ' + LINK_PROBE_RETRY_MS + 'ms 就补问');
+  l.noteProbe(true, 1400);
+  // 恢复后回到常规节拍：一次成功就把连续失败计数清零。
+  assert.equal(l.shouldProbe(1400 + LINK_PROBE_RETRY_MS, true), false, '活着时按常规 ' + LINK_PING_MS + 'ms 节拍');
+  assert.equal(l.shouldProbe(1400 + LINK_PING_MS, true), true);
+});
+
+test('断线横幅：短抖动完全不出提示，恢复时也不补绿条', () => {
+  assert.deepEqual([LINK_BANNER_GRACE_MS, LINK_BANNER_BACK_MS], [1200, 3000]);
+  assert.ok(LINK_BANNER_GRACE_MS < LINK_BANNER_BACK_MS,
+    '宽限必须短于「值得报一句已重连」的门槛，否则短抖动照样闪一整套红→绿');
+});
+
+test('link-and-settling：链路看门狗前台零 I/O 探活（/__dsh-pocket/ping + RPC 兜底）', () => {
+  const start = linkAndSettling.indexOf("armOnNarrow('dsh-pocket: link watchdog");
+  assert.ok(start > 0, '链路看门狗必须包在 armOnNarrow 里');
+  const body = linkAndSettling.slice(start);
+  assert.ok(body.includes('createLinkLiveness()'), '判定必须委托纯模块（本文件就是它的单测）');
+  assert.ok(body.includes('fetch(POCKET_PING_PATH'), '优先用零 I/O /__dsh-pocket/ping 探活');
+  assert.ok(body.includes('POCKET_ENDPOINTS.status'), '保留无 fetch 单测环境下的 RPC 探活兜底');
+  assert.ok(body.includes('LINK_TICK_MS'), '轮询节拍来自模块常量');
+  assert.ok(body.includes('LINK_PROBE_TIMEOUT_MS'), '探活必须带超时（不能永久挂住）');
+  assert.ok(body.includes('liveness.noteProbe('), '探活结果必须回填判定');
+  assert.ok(body.includes('classifyLink('), '快照必须分三态读（connecting 不能判死，否则抢跑）');
+  assert.ok(body.includes('shouldForceReconnect('), '重连只在静默断线/宿主卡住时触发');
+  assert.ok(!body.includes('shouldReconnect('), '旧名是「抢跑版」语义，不能再接线');
+  assert.ok(body.includes('LINK_BANNER_GRACE_MS') && body.includes('LINK_BANNER_BACK_MS'),
+    '横幅必须有宽限与「值得报一句」的门槛');
+  assert.ok(body.includes("addEventListener('visibilitychange'"), '切回前台必须立即评估');
+  assert.ok(body.includes('clearInterval(timer)'), '清理必须清掉轮询计时器');
+  assert.ok(body.includes('clearTimeout(probeTimer)'), '清理必须清掉探活超时');
+  assert.ok(body.includes('liveness.reset()'), '清理必须重置判定');
+  assert.ok(!/STALE_MS/.test(body) && !/BACKOFF_MS/.test(body),
+    '旧的 12s 门限与本地退避必须删掉（现在只有纯模块里那一份）');
+});
+
+test('bundle：链路看门狗随移动分包产物上线（防止改了源码忘了重建）', () => {
+  assert.ok(bundle.includes('dsh-pocket: link watchdog'), 'client.mobile.js 必须包含链路看门狗');
+  assert.ok(bundle.includes('noteProbe'), 'client.mobile.js 必须包含探活判定');
+  assert.ok(bundle.includes('/__dsh-pocket/ping'), 'client.mobile.js 必须包含零 I/O ping 探针路径');
+  assert.ok(bundle.includes('pocket.status'), 'client.mobile.js 保留状态兜底端点');
 });

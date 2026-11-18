@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "口袋访问",
-    "description": "一个包、一个设置页：手机扫 PIN 就能操作电脑上的 DSH，局域网直连、公网走命名隧道。桌面端零干扰。"
+    "description": "手机扫码免输密一步配对，实时操作电脑上的 DSH（局域网直连 + 公网 Quick 随机域名 / 固定域名隧道，持久登录与设备独立管理）。",
+    "detail": "docs/DETAIL.zh.md"
   }
 }

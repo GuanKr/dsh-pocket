@@ -19,6 +19,12 @@ effect；`components/` 只用 `platform/` + `core/`。`tests/architecture.test.t
   （实测孤例，非本仓范式）。
 - **武装顺序是行为**：viewport meta → iOS 标记 → 稳定视口高度。meta 所有权会改视口，而稳定
   视口高度读 `window.innerHeight`，所以「先认领 meta、最后读高度」才是原行为。
+- **`viewport-meta.ts` 的可见带发布是自适应的**：设备跟得上时 `--dsha-mobile-visible-vh`
+  逐帧直写（键盘跟手），连续几帧被重排拖慢就退回「停稳后发布」（每次过渡只重排一次，
+  降级单向）。`dsh-mobile-visible-band` 事件永远是停稳边沿，消费者只在停稳后量。
+  判据在 `core/visible-band-publish.ts`（单测 `test/visible-band.test.js`）。别把变量改回
+  「只在两帧后更新」（键盘动画末尾跳一下），也别改成无条件逐帧（弱设备上白屏，2026-10-31
+  实测）。
 - **`panel-exit.ts` 退场是先动画后提交**：挂 `data-mobile-panel-leaving` → CSS
   `dsh-web-mobile-panel-out`（220ms）→ `animationend` 之后才 `selectPanel()`。先提交会让宿主
   在同一次 commit 卸载面板，动画落在 0×0 空槽上。
@@ -40,15 +46,26 @@ effect；`components/` 只用 `platform/` + `core/`。`tests/architecture.test.t
   任务注册面 `addReconcilerTask` + 本插件全部 reconciler 任务。改全树观察逻辑找这里，
   **不是** phone-chrome.ts。
 - `drawer-close.ts` — 抽屉关闭三条监听路（Escape / 遮罩与导航目标的捕获 click / DSHA
-  `dsha-session-open`）与共用的那一个 `toggleDrawer`（晚提交关闭）。
+  `dsha-session-open`）与共用的那一个 `toggleDrawer`（晚提交关闭）。**Escape 只有这一个主**
+  （Phase 1 ④）：归属顺序 宿主 `[aria-modal=true]` 弹窗 > 插件的可关闭层（`dismissTopPanel()`，
+  见 `platform/panel-stack.ts`）> 抽屉。层不再各挂 Esc —— 一次 Esc 只关一层。
+  注意**打开着的抽屉自己就是 `div[role=dialog][aria-modal=true]`**（`wtg9ga_root`），所以抽屉
+  开着时 Esc 一路归宿主：宿主的 modal 先吃、我们的面板栈不被问到，插件菜单随抽屉一起关
+  （`drawer-session-log` 的 frameObserver 见 `data-sidebar-collapsed` 回来就 closeMenu）。
+  抽屉关着、只有插件层在场时才是「一次 Esc 只关一层」的战场——别为前者调换模态检查与
+  `dismissTopPanel()` 的顺序。
 - `drawer-session-log.ts` — 抽屉品牌行右端的会话日志导出图标（issue #225，替代页脚胶囊）：往
   `[class*="sidebarCol"] [class*="logoRow"]` 注入 `data-mobile-nav="session-log"` 按钮，
-  `scopes:['*']` 处理宿主重建，`dispose` 退订 + 移除；无当前会话置灰。
+  `scopes:['*']` 处理宿主重建，`dispose` 退订 + 移除；无当前会话置灰。点开的下载菜单是面板栈的一层
+  （菜单节点同时带 `data-mobile-nav-panel="session-log"`），它不挂 keydown，只在收到派给自己的
+  `dsh-mobile-panel-dismiss` 时关自己（`event.target !== panel` 就忽略——别的层关闭会派同名事件）。
 - `drawer-quick-settings.ts` — 抽屉页脚账户行右端的一键设置齿轮（2026-10-20）：宿主把设置入口并进账户
   launcher（`settings.launcher` 槽）后要两步才能开设置，齿轮往 `[class*="sidebarCol"] [class*="triggerRow"]`
   注入 `data-mobile-nav="quick-settings"`，点击复刻用户路径（点 launcher → 下一帧点菜单第一项）；
   连接条在场时由 CSS 守卫让位（该行只有 260px，见 spec）。2026-10-21 起同一 task 还给账户菜单节点打
   `data-mobile-nav-quick-menu` 让 CSS 收起菜单里的设置项（齿轮让位时摘标记，见 spec §2）。
+  **它不进面板栈**：自己没有浮层，点开的是宿主的 `[role=menu]` portal 单例，Esc/关闭都归宿主——
+  不要以为这里漏了层。
 - `header-metrics.ts` — 顶栏高度 → CSS 变量 `--mobile-nav-header-h`（`scopes:['*']`）。
 - `image-lightbox-zoom.ts` — 宿主原图灯箱（body 直挂 `div[role=dialog][aria-modal=true]`，stage 直接孩子是 img）
   自己的缩放层：只给 img 写 `translate3d + scale` 的 transform，pointer/gesturestart/touchmove 全部只挂灯箱
@@ -67,9 +84,18 @@ effect；`components/` 只用 `platform/` + `core/`。`tests/architecture.test.t
 - `session-menu.ts` — touch 门控注入「删除会话」菜单项（自 fork wzxmt-zhc v2.7.0 移植）。
   守卫 = TOUCH_QUERY（每个宽度都算，横屏大平板也算）+ 行/菜单/标签选择器在场。删除当前会话后
   `toggleDrawer` 只在 mobile query 下跑。
-- `composer-keyboard-guard.ts` / `composer-keyboard-lift.ts` / `session-focus-guard.ts` /
-  `shortcut-modal-keyboard-guard.ts` — 四个键盘守卫，共享 `core/prototype-focus-shadow.ts`
-  （#84）的 focus 影子；最后一个守卫卸载时才还原真实方法，同装互不覆盖。
+- `focus-domain.ts` — **四个键盘守卫的归并层（Phase 1 ④，2026-11-17，评审 §6.2）**：
+  目录里唯一一个 `installMobileEffect`（`'dsh-web-mobile: focus domain'`），持有一个影子槽
+  （`data-mobile-nav-focus-shadow`：同一时刻只有一个编辑面被影子）、一个定时窗口、一组
+  document 捕获监听（pointerdown/touchstart/mousedown/focusin）、一条按下事件流，以及
+  `core/prototype-focus-shadow.ts`（#84）的 input 原型影子。原语在 `platform/focus-domain.ts`
+  （`createFocusDomain`），本文件只负责武装/拆卸与把策略表交给它。
+- `composer-keyboard-guard.ts` / `session-focus-guard.ts` /
+  `shortcut-modal-keyboard-guard.ts` / `model-menu-keyboard-guard.ts` — 四个键盘守卫，
+  现在各是一个 `FocusPolicy`（三个常量 + `createSessionFocusPolicy(ctx)` 工厂），由 `index.tsx`
+  一次 `installFocusDomain(ctx, [...])` 装齐——归并的是基础设施，不是四个文件的内容。按下归属
+  判定在 `core/focus-press.ts`（`classifyComposerPress`）。
+  （另一个键盘类效果 `composer-keyboard-lift.ts` 已于 2026-11-12 删除，见 PORTING #15。）
 - `composer-clearance.ts` — 键盘压矮的横屏（issue #245）：量「可见带 / 顶栏底 / 座位高」，座位被
   插件的 top-z 顶栏盖住时给 frame 打 `data-mobile-nav-composer-tight`，CSS 让座位压过顶栏并收起
   dock 行。纯核 `core/composer-clearance.ts`；不是键盘抬升（座位本来就贴底，被盖的是它的上半截）。
@@ -83,42 +109,42 @@ effect；`components/` 只用 `platform/` + `core/`。`tests/architecture.test.t
 - `workspace-chip-toggle.ts` / `team-chip-toggle.ts` / `composer-plus-toggle.ts` — 三处
   「再点关闭」同型修补：宿主把菜单开成 `<Menu anchor={null} portal>`，触发器在 Menu 子树外，
   于是「外部 pointerdown 关闭」把自己的第二击也吃掉。
-- `aionui-compat.ts` — dsh-web-ui explorer/preview markers + sheet rise 动画。
 - `file-viewer-compat.ts` / `file-share.ts` / `attachment-mention.ts` /
   `model-menu-anchor.ts` / `plugin-card-tap.ts` / `session-row-fiber.ts` /
   `subagent-chip-touch.ts` / `overlay-backdrop-fab.ts`
   — 兼容与定位类，背景见各文件自己的文档块。
-- `installed-list.ts` / `preview-fullscreen.ts` — **本目录唯二没有文档块的文件**（其余 35 个的
-  背景都在文件内 JSDoc 里）：前者是已安装列表的触摸/布局修补；后者是预览全屏切换按钮的
-  reconciler 任务（`preview-fullscreen-toggle`）。
+- `installed-list.ts` — **本目录唯一没有文档块的文件**（其余文件的背景都在文件内 JSDoc 里）：
+  已安装列表的触摸/布局修补。
 - `composer-paste-guard.ts` — 手机档多行粘贴只剩首行（2026-10 报障）：输入法上屏后的
   `beforeinput`/`insertText` 落进 Lexical 的 CONTROLLED_TEXT_INSERTION_COMMAND，只写第一段；真 `paste`
   事件走 PASTE_COMMAND 不吞段。本效果在捕获期把「可信 insertText + 多行 + 落在 composer 编辑面」改派成
   携带同一文本的合成 `paste`。上游讨论 #8823。
 - `model-menu-keyboard-guard.ts` — 手机档：开「模型 / 推理等级」菜单不该弹软键盘（面板在 passive effect
-  里 `searchRef.current?.focus()`）。用共享 focus 影子在**捕获期 pointerdown** 就位——观察者路线赶不上
+  里 `searchRef.current?.focus()`）。用共享 focus 影子在**捕获期 pointerdown** 就位（现在由 focus
+  domain 的按下事件流分发，policy 只认 `kind === 'pointer'` 防同一 tap 重复武装）——观察者路线赶不上
   那个时机。
 
 ## 源码未覆盖的补充背景
 
-上面索引里说的「背景见文件内文档块」对**大多数**模块成立（除 `installed-list.ts` /
-`preview-fullscreen.ts` 外都有），但有几处细节源码里没有，只能放这里：
+上面索引里说的「背景见文件内文档块」对**大多数**模块成立（除 `installed-list.ts` 外都有），
+但有几处细节源码里没有，只能放这里：
 
-- **`shortcut-modal-keyboard-guard.ts`** — 文件里只有一行 JSDoc（导出函数上方），机制与实测数据在此：宿主
+- **`shortcut-modal-keyboard-guard.ts`** — 机制与实测数据（2026-11-17 起也写进了文件自己的文档块）：宿主
   `dsh-client-ui-shortcuts` 的弹层（`data-shortcut-modal="shortcuts"`）打开时把焦点抢到搜索框，
   手机随即弹软键盘——用户是来编辑快捷键的，键盘却盖掉半屏；弹层按 `100dvh` 定高，键盘一压
-  整体缩一截（实测 844→520 时 600px→496px，就是「打开就闪」）。本效果用共享 focus 影子
-  （`core/prototype-focus-shadow.ts`，#84）给 `HTMLInputElement.prototype.focus` 注册「这个
-  搜索框不聚焦」的谓词，宿主的 `focusWithoutRing` 落到影子上。影子在 MutationObserver
-  （只盯 `document.body` 的 childList）里安装——微任务早于 React 被动 effect，第一帧抢焦也拦得住。
-- **`session-focus-guard.ts`** — 影子窗口时长 **800ms**（源码用常量，数值语义在此）。开窗有两个触发：
-  ①当前会话 id 变化；②面板退场（`panel-exit` 同步广播 `dsh-mobile-panel-exit`，帧上的
-  `data-mobile-panel-exit` 只是兜底）——面板占住主区时会话被卸载，退场后 InputBar 重挂载
-  又聚焦一次，键盘跟着弹。窗口必须在 commit 前打开，所以走事件而不是属性观察。
-- **`composer-keyboard-lift.ts`** — 抬升量语义：`translateY(−overlap)`，`overlap` = seat 的
-  `getBoundingClientRect().bottom` 减**可见带底** `visualViewport.offsetTop + height`（同一套
-  布局坐标；只减 height 等于假定 offsetTop=0，页面一被 iOS 平移就会把座位留在键盘后面，
-  2026-10-30 店主报障）。缩放（`scale ≠ 1`）仍 fail-open。
+  整体缩一截（实测 844→520 时 600px→496px，就是「打开就闪」）。本策略给共享的 input 原型影子
+  （`core/prototype-focus-shadow.ts`，#84）注册「这个搜索框不聚焦」的谓词，宿主的 `focusWithoutRing`
+  落到影子上。影子在 focus domain 武装时就注册（早于 React 被动 effect），第一帧抢焦也拦得住。
+- **`session-focus-guard.ts`** — 影子窗口时长 **800ms**（源码用常量，数值语义在此）。开窗有三个触发
+  （都走 `domain.hold(800, true)`，`true` = 窗口内追新挂载的编辑面）：①当前会话 id 变化；
+  ②面板退场（`panel-exit` 同步广播 `dsh-mobile-panel-exit`）；③帧上 `data-mobile-panel-exit` 标记
+  作兜底——面板占住主区时会话被卸载，退场后 InputBar 重挂载又聚焦一次，键盘跟着弹。窗口必须在
+  commit 前打开，所以主路走事件而不是属性观察。
+- **`composer-keyboard-lift.ts`（2026-11-12 已删除）** — 曾经的抬升量语义是
+  `translateY(−overlap)`，`overlap` = seat 的 `getBoundingClientRect().bottom` 减**可见带底**
+  `visualViewport.offsetTop + height`。删除原因见 `index.tsx` 里 apply() 中的那段注释：
+  它和引擎自己的滚动纠正互相拉扯（seat 578→283→560，conv 8572↔8587 每帧来回），而引擎单独
+  工作时座位就落在可见带内。重开这条路要先解释那组帧数据为什么不再成立。
 - **`composer-keyboard-guard.ts`** — 上游 PR **#48**（`keepFocus` 在 `mousedown` 聚焦编辑器）。
 
 ## 新增模块时

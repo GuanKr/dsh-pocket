@@ -514,15 +514,12 @@ export function findHorizontalScroller(node: SwipeChainNode | null): SwipeChainN
   return null
 }
 
-/** The open drawer element: the sidebar column inside the plugin frame. */
+/** The open drawer element: first child of the plugin frame. */
 function findDrawer(): HTMLElement | null {
   const frame = getFrame()
-  if (frame === null) return null
-  // Class substring, not firstElementChild: host 0.2.2 prepends drawerMask
-  // (data-sidebar-mask) as the frame's first child, so the old positional
-  // lookup returned the mask and every follow/close animation moved it
-  // instead of the drawer.
-  return frame.querySelector<HTMLElement>(':scope > [class*="sidebarCol"]')
+  return frame !== null && frame.firstElementChild instanceof HTMLElement
+    ? frame.firstElementChild
+    : null
 }
 
 /** True when the drawer is currently open (per the collapsed marker). */
