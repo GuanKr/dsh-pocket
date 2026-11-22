@@ -326,6 +326,7 @@ export function installLinkAndSettlingWatchdogs(
 
     let banner: HTMLDivElement | null = null
     let bannerDown = false
+    let bannerAuth = false
     let bannerBackTimer = 0
 
     const ensureBanner = (): HTMLDivElement => {
@@ -340,27 +341,58 @@ export function installLinkAndSettlingWatchdogs(
       return banner
     }
 
-    const paintBanner = (text: string, tone: 'down' | 'back'): void => {
+    const paintBanner = (text: string, tone: 'down' | 'back' | 'auth'): void => {
       const el = ensureBanner()
       el.textContent = text
       el.style.background =
-        tone === 'down'
-          ? 'var(--dsw-alias-state-error-primary, #dc2626)'
-          : 'var(--dsw-alias-state-success-primary, #16a34a)'
+        tone === 'back'
+          ? 'var(--dsw-alias-state-success-primary, #16a34a)'
+          : 'var(--dsw-alias-state-error-primary, #dc2626)'
+      if (tone === 'auth') {
+        // 凭证失效只能由用户重新扫码解决：横幅可点，点一下重新加载去走配对流程。
+        el.style.pointerEvents = 'auto'
+        el.style.cursor = 'pointer'
+        el.onclick = () => {
+          location.reload()
+        }
+      } else {
+        // 普通断线/恢复横幅只是状态提示，绝不能挡住下面的页面。
+        el.style.pointerEvents = 'none'
+        el.style.cursor = ''
+        el.onclick = null
+      }
       el.style.display = 'block'
     }
 
     const removeBanner = (): void => {
       window.clearTimeout(bannerBackTimer)
       bannerBackTimer = 0
+      if (banner !== null) {
+        banner.onclick = null
+        banner.style.cursor = ''
+        banner.style.pointerEvents = 'none'
+      }
       banner?.remove()
       banner = null
       bannerDown = false
+      bannerAuth = false
     }
 
     const syncBanner = (): void => {
       if (disposed) return
       const at = now()
+      // 401/403 优先：这是终止态，普通断线横幅的「正在重连」会误导用户。
+      if (liveness.isAuthLost()) {
+        if (bannerAuth) return
+        bannerDown = false
+        bannerAuth = true
+        window.clearTimeout(bannerBackTimer)
+        bannerBackTimer = 0
+        downAt = 0
+        paintBanner(pocketText('linkAuthLost', '登录已失效，请重新扫码配对'), 'auth')
+        return
+      }
+      if (bannerAuth) removeBanner()
       const down = liveness.isDown() && liveness.downFor(at) >= LINK_BANNER_GRACE_MS
       if (down === bannerDown) return
       bannerDown = down
@@ -383,16 +415,17 @@ export function installLinkAndSettlingWatchdogs(
 
     /**
      * Lightweight HTTP liveness probe against `/__dsh-pocket/ping` (204 No Content,
-     * zero upstream/disk I/O, sits behind proxy access control so 401/403 also detects
-     * revoked credentials). Falls back to `pocket.status` RPC ONLY in unit-test stubs
-     * where `typeof fetch !== 'function'`.
+     * zero upstream/disk I/O). The endpoint sits behind proxy access control, so 401/403
+     * means the device credential was revoked — a terminal state, not a link outage.
+     * Falls back to `pocket.status` RPC ONLY in unit-test stubs where
+     * `typeof fetch !== 'function'`.
      */
     const probe = (): void => {
       let settled = false
       const controller = typeof AbortController === 'function' ? new AbortController() : null
       activeAbort = controller
 
-      const finish = (alive: boolean): void => {
+      const finish = (alive: boolean | 'auth'): void => {
         if (settled || disposed) return
         settled = true
         window.clearTimeout(probeTimer)
@@ -417,7 +450,7 @@ export function installLinkAndSettlingWatchdogs(
           }).then(
             (res) => {
               if (res.status === 401 || res.status === 403) {
-                finish(false)
+                finish('auth')
                 return
               }
               finish(res.status === 204 || res.ok)
@@ -447,18 +480,27 @@ export function installLinkAndSettlingWatchdogs(
       if (disposed) return
       const at = now()
       const visible = document.visibilityState === 'visible'
-      liveness.noteState(linkState(), at)
       const online = navigator.onLine !== false
+      liveness.noteState(linkState(), at)
       if (liveness.shouldForceReconnect(at, visible && online)) tryReconnect()
-      if (liveness.shouldProbe(at, visible)) probe()
+      if (liveness.shouldProbe(at, visible && online)) probe()
       syncBanner()
     }
 
     const timer = window.setInterval(tick, LINK_TICK_MS)
     const onVisibility = (): void => {
-      if (document.visibilityState === 'visible') tick()
+      if (document.visibilityState !== 'visible') return
+      // 恢复时先给 liveness 一个宽限并立即补探，再走常规 tick（syncBanner 也在里面）。
+      liveness.noteResume(now())
+      tick()
+    }
+    const onPageShow = (event: PageTransitionEvent): void => {
+      if (!event.persisted) return
+      liveness.noteResume(now())
+      tick()
     }
     document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('pageshow', onPageShow)
     tick()
 
     return () => {
@@ -470,6 +512,7 @@ export function installLinkAndSettlingWatchdogs(
       removeBanner()
       liveness.reset()
       document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pageshow', onPageShow)
     }
   })
 }

@@ -277,10 +277,11 @@ export function createFreezeDetector({ gapMs = FREEZE_GAP_MS, intervalMs = 1000 
 // 重启、隧道抖动都可能让 socket 静默死亡而快照一直报 usable（推导见文件头）。旧兜底是
 // 「状态判据连续 12s 为 down 才重连」，既慢（最坏 16s）又对静默断线完全无效。
 //
-// 这里把「何时探活、何时重连」做成纯状态机，DOM 与 RPC 留在 mobile-apply.tsx：
-//   - 两条证据并行：状态快照（同步读，便宜）与探活结果（每次要发一条 RPC）。探活的判据
-//     是「有没有收到响应」而不是响应内容——pocket.status 回业务错误也证明链路活着，只有
-//     传输层抛错/超时才证明它死了。探活超时 900ms，是这条空载荷 RPC 正常往返的十倍以上。
+// 这里把「何时探活、何时重连」做成纯状态机，DOM 与网络请求留在 link-and-settling.ts：
+//   - 两条证据并行：状态快照（同步读，便宜）与探活结果（每次发一条 HTTP ping）。探活的
+//     判据是「有没有收到响应」而不是响应内容——非 204 的 2xx 也证明链路活着，只有传输层
+//     抛错/超时才证明它死了。v4 的探活经代理/隧道走公网，实测 RTT p50≈486ms、p99≈887ms
+//     （旧 900ms 预算下 p99 仍被截断），3000ms 才是识别「真的没回应」的预算。
 //   - 只补宿主补不了的那一段（2026-11-17 实测后改的）：宿主自报断线时它自己的退避循环
 //     已经在重连，这里再插一次 connection.reconnect() 会关掉它刚建的 socket、让它从头
 //     再来。4s 断网的复现里因此建了 3 条 socket、恢复被拖到 7s 以上，用户看到的就是
@@ -288,28 +289,50 @@ export function createFreezeDetector({ gapMs = FREEZE_GAP_MS, intervalMs = 1000 
 //     宿主自报断线时只等它自己走到 LINK_HOST_STUCK_MS 才补一次。
 //   - 首次连上之前（冷启动）一律不算断线：实测页面还在「Loading plugins…」时就会报
 //     「连接已断开」，而此时宿主只是在正常首连。安全网是 LINK_COLD_STUCK_MS。
-//   - 判死要连续两次探活没回应（间隔 LINK_PROBE_RETRY_MS）：页面自己在忙也会撞上 900ms
-//     超时，一次超时就拆链路的代价是把好链路拆了重来——那同样是用户眼里的「画面跳」。
-//   - 后台完全不动作：定时器被系统节流，探活也没有意义，而且不与宿主自身的退避抢节奏。
-// 最坏感知时延 = LINK_PING_MS + 两次探活超时 + LINK_PROBE_RETRY_MS + LINK_TICK_MS ≈ 4.0s，
-// 比单次判死慢约 1s；换来的是不再误拆。宿主自报断线时不抢跑，等它自己恢复。
+//   - 判死要连续两次探活没回应（首次补问 LINK_PROBE_RETRY_MS，之后按
+//     LINK_PROBE_BACKOFF_MS 递进）：页面自己在忙、隧道抖动都会撞上超时，一次超时就拆链路
+//     的代价是把好链路拆了重来——那同样是用户眼里的「画面跳」。
+//   - 后台/离线完全不动作：定时器被系统节流，探活也没有意义，而且不与宿主自身的退避抢节奏。
+//   - 重连后给新 socket 一段 settle，期间的失败不进证据链；401/403 是凭证终止态，不重连。
+// 最坏感知时延 = LINK_PING_MS + 两次探活超时 + LINK_PROBE_RETRY_MS + LINK_TICK_MS ≈ 8.4s，
+// 换来的是 3s 预算下不再把隧道正常抖动当成断线。宿主自报断线时不抢跑，等它自己恢复。
 
 /** 前台探活间隔（毫秒）。 */
 export const LINK_PING_MS = 1500;
 
-/** 单次探活超时：传输层没回应就算死。 */
-export const LINK_PROBE_TIMEOUT_MS = 900;
+/** 单次探活超时：传输层没回应就算死。
+ *  v4 的探活是经代理/隧道的 HTTP ping，不是本地 RPC：Cloudflare Quick Tunnel 实测 RTT
+ *  p50≈486ms、p99≈887ms（900ms 预算下 p99 仍被截断）。3000ms 只用来识别「真的没回应」，
+ *  不再把隧道的正常抖动当成断线。 */
+export const LINK_PROBE_TIMEOUT_MS = 3000;
 
-/** 探活失败后的快速重试间隔。一次没回应不足以判死：页面自己在忙（渲染大列表、批量
- *  批注）时 900ms 超时同样会被撞上，而误判的代价是白拆一条好链路——那正是「画面跳」。
- *  隔 400ms 再问一次，连续两次都没回应才认。 */
+/** 探活失败后的首次快速补问间隔。一次没回应不足以判死：页面自己在忙（渲染大列表、批量
+ *  批注）时超时同样会被撞上，而误判的代价是白拆一条好链路——那正是「画面跳」。
+ *  隔 400ms 再问一次，连续两次都没回应才认；之后按 LINK_PROBE_BACKOFF_MS 递进。 */
 export const LINK_PROBE_RETRY_MS = 400;
+
+/** 连续探活失败后的补问间隔（毫秒）：第 n 次失败取第 n 项（封顶最后一项）。
+ *  隧道真断时不必每 1.5s 就撞一次 3s 超时；成功一次即回 LINK_PING_MS 常规节拍。 */
+export const LINK_PROBE_BACKOFF_MS = [400, 1500, 3000, 6000, 12000, 15000];
 
 /** 状态快照轮询间隔：同步读，比探活密——宿主自己察觉到的断线不必等下一次探活。 */
 export const LINK_TICK_MS = 500;
 
 /** 重连退避（毫秒）：首轮立即重连，之后递进；探活确认恢复后归零。 */
 export const LINK_BACKOFF_MS = [2000, 4000, 8000, 15000, 30000];
+
+/** 静默重连冷却（毫秒）：只约束「探活确认的静默断线」；宿主自报断线与冷启动安全网不走
+ *  这条。3s 超时下两次失败本身就要跨过一轮退避，再加 5s 冷却，避免「重连 → 更慢 →
+ *  立刻再重连」的循环。 */
+export const LINK_RECONNECT_COOLDOWN_MS = 5000;
+
+/** 重连后的 settle 宽限（毫秒）：新 socket 要重连、resync，隧道要重新排队；这期间的
+ *  探活失败不算证据，否则刚建好的链路会被同一轮判定再次拆掉。 */
+export const LINK_RECONNECT_SETTLE_MS = 5000;
+
+/** 页面恢复（切回前台 / bfcache / 冻结恢复）后的探活宽限（毫秒）：恢复时立即探一次，
+ *  但宽限期内的失败不计证据、不强制重连——iOS PWA 回来时链路往往正在自愈。 */
+export const LINK_RESUME_GRACE_MS = 3000;
 
 /** 宿主自报断线后等它自己重连的上限；超过才补一次强制重连（防止它卡在 connecting 里
  *  没人接手），而不是每次断线都插一脚。 */
@@ -337,25 +360,41 @@ export const LINK_BANNER_BACK_MS = 3000;
 export function createLinkLiveness({
   pingMs = LINK_PING_MS,
   probeRetryMs = LINK_PROBE_RETRY_MS,
+  probeBackoffMs = LINK_PROBE_BACKOFF_MS,
   backoffMs = LINK_BACKOFF_MS,
   hostStuckMs = LINK_HOST_STUCK_MS,
   coldStuckMs = LINK_COLD_STUCK_MS,
+  reconnectCooldownMs = LINK_RECONNECT_COOLDOWN_MS,
+  reconnectSettleMs = LINK_RECONNECT_SETTLE_MS,
+  resumeGraceMs = LINK_RESUME_GRACE_MS,
 } = {}) {
   let seenUp = false;
   let hostDown = false;
-  /** 连续失败的探活次数（成功即清零）。判死要两次，见 LINK_PROBE_RETRY_MS。 */
+  /** 连续失败的探活次数（成功即清零）。判死要两次，也决定补问退避的档位。 */
   let probeFails = 0;
+  /** 自上次真正重连以来的证据数：silent 判据只看它，重连后必须拿到新证据才允许再拆。 */
+  let probeFailsSinceReconnect = 0;
   /** null = 没有断线判定。不能用 0 当哨兵：调用方的时钟可能就从 0 开始。 */
   let downSince = null;
   let attempts = 0;
   let lastProbeAt = Number.NEGATIVE_INFINITY;
   let probeInFlight = false;
   let lastReconnectAt = Number.NEGATIVE_INFINITY;
+  let reconnectSettleUntil = Number.NEGATIVE_INFINITY;
+  let resumeGraceUntil = Number.NEGATIVE_INFINITY;
+  let authLost = false;
+  /** 自定义退避表为空时退回首次补问间隔，避免 shouldProbe 取档位时越界。 */
+  const failGaps = probeBackoffMs.length > 0 ? probeBackoffMs : [probeRetryMs];
 
   const forget = () => {
     downSince = null;
     attempts = 0;
     lastReconnectAt = Number.NEGATIVE_INFINITY;
+    probeFails = 0;
+    probeFailsSinceReconnect = 0;
+    // 恢复成功即结束 settle / 恢复宽限：否则旧窗口会把恢复后的真实失败吞掉。
+    reconnectSettleUntil = Number.NEGATIVE_INFINITY;
+    resumeGraceUntil = Number.NEGATIVE_INFINITY;
   };
 
   /** 登记一次链路快照。接受 classifyLink 的三态，也接受旧布尔（true = down）。 */
@@ -373,73 +412,115 @@ export function createLinkLiveness({
     if (downSince === null) downSince = now;
   };
 
-  /** 此刻该不该发一次探活；返回 true 时已记账（in-flight 期间不重发）。 */
-  const shouldProbe = (now, visible) => {
-    if (visible !== true || probeInFlight) return false;
-    // 刚失败过就用短间隔补问一次：判死要连续两次，不能因此把感知时延拖到两个整周期。
-    const gap = probeFails > 0 ? probeRetryMs : pingMs;
+  /** 此刻该不该发一次探活；返回 true 时已记账（in-flight 期间不重发）。
+   *  页面不可见或确认离线时都不发：定时器会被节流，离线探活只会制造无意义超时。 */
+  const shouldProbe = (now, visible, online = true) => {
+    if (visible !== true || online !== true || probeInFlight || authLost) return false;
+    // 失败后按档位递进补问；成功一次就回到常规节拍。
+    const gap =
+      probeFails === 0 ? pingMs : failGaps[Math.min(probeFails - 1, failGaps.length - 1)];
     if (now - lastProbeAt < gap) return false;
     lastProbeAt = now;
     probeInFlight = true;
     return true;
   };
 
-  /** 登记探活结果。alive 的语义是「收到了响应」，不是「响应是成功」。 */
+  /** 登记探活结果。alive 的语义是「收到了响应」；'auth' 表示凭证已被拒绝（401/403），
+   *  这是终止态：既不是链路抖动，重连也不会成功，只能等用户重新扫码。 */
   const noteProbe = (alive, now) => {
     probeInFlight = false;
+    if (alive === 'auth') {
+      authLost = true;
+      probeFails = 0;
+      probeFailsSinceReconnect = 0;
+      downSince = null;
+      return;
+    }
     if (alive === true) {
       probeFails = 0;
+      probeFailsSinceReconnect = 0;
       seenUp = true;
       if (!hostDown && downSince !== null) forget();
       return;
     }
-    probeFails += 1;
-    // 补问间隔从「失败」起算，而不是从发出起算：一次超时本身已经吃掉了 900ms。
+    // 补问间隔从「失败」起算，而不是从发出起算：一次超时本身已经吃掉了整个预算。
     lastProbeAt = now;
+    // 重连 settle / 恢复宽限期内链路正在自愈：失败只推进节拍，不进证据链。
+    if (now < reconnectSettleUntil || now < resumeGraceUntil) return;
+    probeFails += 1;
+    probeFailsSinceReconnect += 1;
     if (downSince === null) downSince = now;
   };
 
   /**
-   * 此刻该不该由我们强制重连（含退避）；返回 true 时已记账 attempts / lastReconnectAt。
+   * 此刻该不该由我们强制重连（含退避）；返回 true 时已记账 attempts / lastReconnectAt，
+   * 并开启新一轮 settle、清空「重连后证据」——修复动作本身不算断线证据。
    * 只认三种情况：静默断线、宿主自报断线后卡住、冷启动卡住。
    */
   const shouldForceReconnect = (now, visible) => {
-    if (visible !== true || downSince === null) return false;
-    const silent = probeFails >= 2 && !hostDown;
+    if (visible !== true || downSince === null || authLost) return false;
+    // 页面刚恢复：先让探活把新证据拿回来，宽限期内不拆链路。
+    if (now < resumeGraceUntil) return false;
+    const silent = probeFailsSinceReconnect >= 2 && !hostDown;
     // 宿主卡住这一条只在「连上过」之后才成立：冷启动时连接慢是正常的，不是它卡住了。
     const hostStuck = seenUp && hostDown && now - downSince >= hostStuckMs;
     const coldStuck = !seenUp && now - downSince >= coldStuckMs;
     if (!silent && !hostStuck && !coldStuck) return false;
+    // 静默重连冷却只约束 silent；coldStuck（30s）安全网不走这条。hostStuck 与 silent 互斥
+    // （hostStuck 要求 hostDown，silent 要求 !hostDown），无需再排除。
+    if (silent && !coldStuck && now - lastReconnectAt < reconnectCooldownMs) return false;
     const gap = backoffMs[Math.min(attempts, backoffMs.length - 1)];
     if (now - lastReconnectAt < gap) return false;
     attempts += 1;
     lastReconnectAt = now;
+    reconnectSettleUntil = now + reconnectSettleMs;
+    probeFailsSinceReconnect = 0;
     return true;
   };
 
-  /** 当前判定（供 UI 用，不参与决策）。首次连上之前恒为 false。 */
-  const isDown = () => seenUp && downSince !== null;
+  /** 页面恢复：立即补探一次，并给一段失败宽限（不清 downSince，也不算新证据）。 */
+  const noteResume = (now) => {
+    resumeGraceUntil = now + resumeGraceMs;
+    lastProbeAt = Number.NEGATIVE_INFINITY;
+  };
+
+  /** 当前判定（供 UI 用，不参与决策）。首次连上之前、单次慢探活都不算断线；
+   *  宿主自报 down 则立即显示。 */
+  const isDown = () => seenUp && downSince !== null && (hostDown || probeFails >= 2);
 
   /** 断线已持续多久（毫秒）；没断线或还没连上过则为 0。 */
-  const downFor = (now) => (seenUp && downSince !== null ? now - downSince : 0);
+  const downFor = (now) => (isDown() ? now - downSince : 0);
+
+  /** 凭证失效（401/403）终止态：既不探活也不重连，等调用方提示重新扫码。 */
+  const isAuthLost = () => authLost;
+
+  /** 自上次重连以来的探活失败证据数（只读，供测试断言「重连后必须有新证据」）。 */
+  const probeFailuresSinceReconnect = () => probeFailsSinceReconnect;
 
   const reset = () => {
     seenUp = false;
     hostDown = false;
     probeFails = 0;
+    probeFailsSinceReconnect = 0;
     probeInFlight = false;
     lastProbeAt = Number.NEGATIVE_INFINITY;
+    reconnectSettleUntil = Number.NEGATIVE_INFINITY;
+    resumeGraceUntil = Number.NEGATIVE_INFINITY;
+    authLost = false;
     forget();
   };
 
   return {
     noteState,
+    noteResume,
     shouldProbe,
     noteProbe,
     shouldForceReconnect,
     shouldReconnect: shouldForceReconnect,
     isDown,
     downFor,
+    isAuthLost,
+    probeFailuresSinceReconnect,
     reset,
   };
 }

@@ -31,8 +31,12 @@ const {
   LINK_BACKOFF_MS,
   classifyLink,
   LINK_PROBE_RETRY_MS,
+  LINK_PROBE_BACKOFF_MS,
   LINK_HOST_STUCK_MS,
   LINK_COLD_STUCK_MS,
+  LINK_RECONNECT_COOLDOWN_MS,
+  LINK_RECONNECT_SETTLE_MS,
+  LINK_RESUME_GRACE_MS,
   LINK_BANNER_GRACE_MS,
   LINK_BANNER_BACK_MS,
 } = await import('../client/mobile/settling-watchdog.mjs');
@@ -294,31 +298,52 @@ test('createLinkLiveness：前台按节拍探活，in-flight 期间不重发，�
   assert.equal(l.shouldProbe(LINK_PING_MS, true), true, '到节拍就探');
   l.noteProbe(true, LINK_PING_MS + 10);
   assert.equal(l.shouldProbe(LINK_PING_MS * 2, false), false, '后台不探活（定时器会被系统节流，也没意义）');
-  assert.deepEqual([LINK_PING_MS, LINK_TICK_MS, LINK_PROBE_TIMEOUT_MS], [1500, 500, 900], '探活常量');
-  // 判死要连续两次（不误拆），最坏感知因此比旧「一次判死」慢约 1s：仍远小于旧实现的 16s，
-  // 也仍在「用户还没开始怀疑页面死没死」的量级。
-  const worst = LINK_PING_MS + LINK_PROBE_TIMEOUT_MS * 2 + LINK_PROBE_RETRY_MS + LINK_TICK_MS;
-  assert.equal(worst < 4500, true, '最坏感知 ' + worst + 'ms 不超过 4.5s');
+  assert.equal(l.shouldProbe(LINK_PING_MS * 2, true, false), false, '离线不探活（避免无意义超时与耗电）');
+  assert.deepEqual(
+    [LINK_PING_MS, LINK_TICK_MS, LINK_PROBE_TIMEOUT_MS, LINK_PROBE_RETRY_MS],
+    [1500, 500, 3000, 400],
+    '探活常量：3s 是公网隧道预算（p99≈887ms 在旧 900ms 下会被截断）',
+  );
+  assert.deepEqual(LINK_PROBE_BACKOFF_MS, [400, 1500, 3000, 6000, 12000, 15000], '失败补问退避表');
+  assert.deepEqual(
+    [LINK_RECONNECT_COOLDOWN_MS, LINK_RECONNECT_SETTLE_MS, LINK_RESUME_GRACE_MS],
+    [5000, 5000, 3000],
+    '静默重连冷却 / 重连 settle / 恢复宽限',
+  );
+  // 判死仍要连续两次（不误拆）：最坏感知 = 常规节拍 + 两次 3s 超时 + 首次补问 + 轮询节拍。
+  assert.equal(LINK_PROBE_RETRY_MS, LINK_PROBE_BACKOFF_MS[0], '首次补问与退避首档必须同为 400ms');
+  const worst =
+    LINK_PING_MS + LINK_PROBE_TIMEOUT_MS * 2 + LINK_PROBE_BACKOFF_MS[0] + LINK_TICK_MS;
+  assert.equal(worst, 8400, '最坏感知 ' + worst + 'ms');
+  assert.equal(worst < 9000, true, '最坏感知 ' + worst + 'ms 控制在 9s 内');
 });
 
-test('createLinkLiveness：一次探活失败只作证据，两次才拆链路', () => {
+test('createLinkLiveness：一次探活失败只作证据，两次才判死并拆链路', () => {
   const l = createLinkLiveness();
   l.noteState('up', 0);
   assert.equal(l.isDown(), false);
   l.noteProbe(false, 100);
-  assert.equal(l.isDown(), true, '探活没回应先按断线记账（横幅走这条）');
+  // 旧实现第一次超时就弹红条；现在慢探活（公网 p99≈887ms，预算 3000ms）只是证据，
+  // 连续两次没回应才判死——否则一次隧道抖动就会闪一整条「正在重连」。
+  assert.equal(l.isDown(), false, '第一次慢探活不闪红条');
+  assert.equal(l.downFor(100), 0, '未判死时 downFor 恒为 0');
   assert.equal(l.shouldForceReconnect(100, true), false, '不拿一次超时去拆一条可能还活着的链路');
   l.noteProbe(false, 600);
+  assert.equal(l.isDown(), true, '连续两次没回应才判死');
+  assert.equal(l.downFor(600), 500, '判死后断线时长从第一次失败起算');
   assert.equal(l.shouldReconnect(600, true), true, '连续两次没回应才强制重连');
 });
 
 test('createLinkLiveness：快照说正常冲不掉探活证据（否则会来回翻转）', () => {
   const l = createLinkLiveness();
   l.noteProbe(false, 100);
-  for (let at = 200; at <= 2000; at += 500) l.noteState(false, at);
+  l.noteProbe(false, 600);
+  for (let at = 700; at <= 2600; at += 500) l.noteState(false, at);
   assert.equal(l.isDown(), true, '静默断线期间快照一直报 usable，不能因此放行');
-  l.noteProbe(true, 2100);
+  assert.equal(l.probeFailuresSinceReconnect(), 2, '两次失败都计为证据');
+  l.noteProbe(true, 2700);
   assert.equal(l.isDown(), false, '探活成功才清判定');
+  assert.equal(l.probeFailuresSinceReconnect(), 0, '成功探活清空重连后证据');
 });
 
 test('createLinkLiveness：快照报断线时，一次探活成功不能撤销判定', () => {
@@ -379,24 +404,142 @@ test('createLinkLiveness：宿主自报断线不抢跑，卡住 15s 才补一次
     '下一轮断线重新等满 15s 才补');
 });
 
-test('createLinkLiveness：静默断线要连续两次探活失败才判死，之后按退避重连', () => {
+test('createLinkLiveness：静默断线要连续两次探活失败才判死，之后按退避 + 5s 冷却重连', () => {
   const l = createLinkLiveness();
   l.noteState('up', 0);
   l.noteProbe(false, 100);
-  assert.equal(l.isDown(), true, '快照说在线但探活没回应 = 静默断线的第一条证据');
-  // 页面自己在忙（渲染大列表、批量批注）也会撞上 900ms 超时，一次没回应就去拆链路的话，
+  assert.equal(l.isDown(), false, '第一次慢探活只记账，不出横幅');
+  // 页面自己在忙（渲染大列表、批量批注）也会撞上 3s 超时，一次没回应就去拆链路的话，
   // 误判照样让用户看到「画面跳」——而这正是本轮要消灭的东西。
   assert.equal(l.shouldForceReconnect(100, true), false, '一次没回应不拆链路');
   l.noteProbe(false, 1600);
+  assert.equal(l.isDown(), true, '连续两次没回应才判死');
   assert.equal(l.shouldForceReconnect(1600, false), false, '后台不重连');
   const hits = [];
   for (let at = 1600; at <= 20000; at += 250) {
+    // 重连 settle（5s）会吞掉期间失败；结算后再补两次失败作为下一轮证据。
+    if (at === 6600 || at === 11600) {
+      l.noteProbe(false, at);
+      l.noteProbe(false, at);
+    }
     if (l.shouldForceReconnect(at, true)) hits.push(at);
   }
-  assert.deepEqual(hits, [1600, 5600, 13600], '连续两次判死后立即重连，之后按 2s/4s 递进');
+  // 1600 首轮立即重连；settle 到 6600 后新证据才允许第二次（冷却恰好满 5s）；
+  // 第三次受 8s 退避约束落到 14600（1600 + 5s + 8s）。
+  assert.deepEqual(hits, [1600, 6600, 14600], '静默重连：首轮立即，之后 5s 冷却 + 2s/4s/8s 退避');
   l.reset();
   assert.equal(l.isDown(), false);
+  assert.equal(l.probeFailuresSinceReconnect(), 0);
   assert.equal(l.shouldForceReconnect(200000, true), false, 'reset 后无断线判定');
+});
+
+test('createLinkLiveness：失败后探活间隔按 400/1500/3000… 递进，成功回到常规节拍', () => {
+  const l = createLinkLiveness();
+  assert.equal(l.shouldProbe(0, true), true, '前台首探');
+  let at = 0;
+  for (let i = 0; i < LINK_PROBE_BACKOFF_MS.length; i += 1) {
+    l.noteProbe(false, at);
+    const gap = LINK_PROBE_BACKOFF_MS[i];
+    assert.equal(l.shouldProbe(at + gap - 1, true), false, `第 ${i + 1} 次失败后 ${gap}ms 内不重发`);
+    assert.equal(l.shouldProbe(at + gap, true), true, `第 ${i + 1} 次失败后按 ${gap}ms 补问`);
+    at += gap;
+  }
+  // 封顶最后一档：继续失败也不会退到 15s 以上。
+  l.noteProbe(false, at);
+  assert.equal(l.shouldProbe(at + 15000 - 1, true), false);
+  assert.equal(l.shouldProbe(at + 15000, true), true);
+  l.noteProbe(true, at + 15000);
+  assert.equal(l.shouldProbe(at + 15000 + LINK_PING_MS - 1, true), false, '成功一次回到常规节拍');
+  assert.equal(l.shouldProbe(at + 15000 + LINK_PING_MS, true), true);
+});
+
+test('createLinkLiveness：401/403 进入 auth 终止态，探活/重连都停，reset 才恢复', () => {
+  const l = createLinkLiveness();
+  l.noteState('up', 0);
+  l.noteProbe(false, 100);
+  assert.equal(l.isDown(), false);
+  l.noteProbe('auth', 200);
+  assert.equal(l.isAuthLost(), true, '401/403 是凭证终止态');
+  assert.equal(l.isDown(), false, '凭证失效不是链路断线，不出「正在重连」');
+  assert.equal(l.probeFailuresSinceReconnect(), 0, 'auth 清空断线证据');
+  assert.equal(l.shouldProbe(10_000, true), false, '终止态不再探活');
+  assert.equal(l.shouldForceReconnect(100_000, true), false, '终止态不再重连');
+  l.reset();
+  assert.equal(l.isAuthLost(), false);
+  assert.equal(l.shouldProbe(200_000, true), true, 'reset 后恢复探活');
+});
+
+test('createLinkLiveness：重连 settle 期内失败不进证据链，期满后也要两次才允许再重连', () => {
+  const l = createLinkLiveness();
+  l.noteState('up', 0);
+  l.noteProbe(false, 100);
+  l.noteProbe(false, 500);
+  assert.equal(l.shouldForceReconnect(500, true), true, '两次证据后立即重连');
+  assert.equal(l.probeFailuresSinceReconnect(), 0, '重连后证据清零');
+  l.noteProbe(false, 2000);
+  assert.equal(l.probeFailuresSinceReconnect(), 0, 'settle 期失败不增加重连后证据');
+  assert.equal(l.downFor(2000), 1900, 'settle 期失败不新设 downSince（仍是 100）');
+  l.noteProbe(false, LINK_RECONNECT_SETTLE_MS + 500);
+  assert.equal(l.probeFailuresSinceReconnect(), 1, 'settle 结束后的第一次失败开始计数');
+  assert.equal(l.shouldForceReconnect(LINK_RECONNECT_SETTLE_MS + 500, true), false,
+    'settle 后第一次失败不足以二次重连');
+  l.noteProbe(false, LINK_RECONNECT_SETTLE_MS + 1000);
+  assert.equal(l.probeFailuresSinceReconnect(), 2);
+  assert.equal(l.shouldForceReconnect(LINK_RECONNECT_SETTLE_MS + 1000, true), true,
+    '第二次新证据才允许二次重连');
+});
+
+test('createLinkLiveness：静默重连冷却 5s 内不重复拆链路（与 settle 独立）', () => {
+  const l = createLinkLiveness({ reconnectSettleMs: 0 });
+  l.noteState('up', 0);
+  l.noteProbe(false, 100);
+  l.noteProbe(false, 500);
+  assert.equal(l.shouldForceReconnect(500, true), true, '首次静默重连');
+  // settle 关掉后失败立即计入；但 5s 冷却必须挡住立刻二次重连。
+  l.noteProbe(false, 600);
+  l.noteProbe(false, 700);
+  assert.equal(l.probeFailuresSinceReconnect(), 2);
+  assert.equal(l.shouldForceReconnect(1000, true), false, '冷却期内不重复静默重连');
+  // attempts=1 的退避档是 4s：到 4500 退避已满足，唯一还在挡的是 5s 冷却。
+  assert.equal(l.shouldForceReconnect(500 + LINK_BACKOFF_MS[1], true), false,
+    '退避已满足但冷却未满仍不重连（删掉冷却检查此断言必红）');
+  assert.equal(l.shouldForceReconnect(500 + LINK_RECONNECT_COOLDOWN_MS, true), true,
+    '冷却满 5s 且退避满足后才允许');
+});
+
+test('createLinkLiveness：页面恢复宽限期内失败不计证据，期满后恢复计数', () => {
+  const l = createLinkLiveness();
+  l.noteState('up', 0);
+  l.noteProbe(false, 100);
+  l.noteProbe(false, 500);
+  assert.equal(l.isDown(), true);
+  l.noteResume(1000);
+  assert.equal(l.shouldProbe(1000, true), true, '恢复后立即补探一次（lastProbeAt 归位）');
+  l.noteProbe(false, 2000);
+  assert.equal(l.probeFailuresSinceReconnect(), 2, '宽限期内失败不计新证据');
+  assert.equal(l.downFor(2000), 1900, '宽限期内失败不改写 downSince');
+  assert.equal(l.shouldForceReconnect(2000, true), false, '恢复宽限期内即使已有证据也不强制重连');
+  l.noteProbe(false, LINK_RESUME_GRACE_MS + 1000);
+  assert.equal(l.probeFailuresSinceReconnect(), 3, '宽限期结束后的失败恢复计数');
+  assert.equal(l.shouldForceReconnect(LINK_RESUME_GRACE_MS + 1000, true), true,
+    '宽限期结束后才允许按已有+新证据重连');
+});
+
+test('createLinkLiveness：恢复成功清掉旧 settle/宽限，旧窗口内的失败立刻重新计证据', () => {
+  const l = createLinkLiveness();
+  l.noteState('up', 0);
+  l.noteProbe(false, 100);
+  l.noteProbe(false, 500);
+  assert.equal(l.shouldForceReconnect(500, true), true, '两次失败触发重连（settle 开启到 5500）');
+  l.noteProbe(true, 1000);
+  assert.equal(l.isDown(), false, '成功探活确认恢复');
+  assert.equal(l.probeFailuresSinceReconnect(), 0);
+  // 旧 settle 窗口还没结束；恢复成功必须把它清掉，否则这段内的真实失败会被静默吞掉。
+  l.noteProbe(false, 2000);
+  assert.equal(l.probeFailuresSinceReconnect(), 1, '恢复后第一次失败立即计证据');
+  assert.equal(l.isDown(), false, '一次失败仍不判死');
+  l.noteProbe(false, 2400);
+  assert.equal(l.isDown(), true, '第二次失败立即判死（不再被旧 settle 宽限）');
 });
 
 test('createLinkLiveness：探活失败后用短间隔补问，不把感知时延拖成两个整周期', () => {
@@ -434,6 +577,15 @@ test('link-and-settling：链路看门狗前台零 I/O 探活（/__dsh-pocket/pi
   assert.ok(body.includes('LINK_BANNER_GRACE_MS') && body.includes('LINK_BANNER_BACK_MS'),
     '横幅必须有宽限与「值得报一句」的门槛');
   assert.ok(body.includes("addEventListener('visibilitychange'"), '切回前台必须立即评估');
+  assert.ok(body.includes('noteResume('), '页面恢复必须通知 liveness 进入宽限并立即补探');
+  assert.ok(body.includes("addEventListener('pageshow'") && body.includes("removeEventListener('pageshow'"),
+    'bfcache 恢复必须补探，dispose 时必须移除监听');
+  assert.ok(body.includes('shouldProbe(at, visible && online)'), '离线/后台不探活');
+  assert.ok(body.includes("finish('auth')"), '401/403 必须进入 auth 终止态');
+  assert.ok(body.includes('isAuthLost()'), 'auth 终止态必须优先于普通断线横幅');
+  assert.ok(body.includes('linkAuthLost'), 'auth 横幅必须使用新 locale key');
+  assert.ok(body.includes('location.reload()'), 'auth 横幅可点击重新加载去重新配对');
+  assert.ok(body.includes('pointerEvents'), 'auth 横幅可点、普通横幅保持 pointer-events:none');
   assert.ok(body.includes('clearInterval(timer)'), '清理必须清掉轮询计时器');
   assert.ok(body.includes('clearTimeout(probeTimer)'), '清理必须清掉探活超时');
   assert.ok(body.includes('liveness.reset()'), '清理必须重置判定');
@@ -444,6 +596,8 @@ test('link-and-settling：链路看门狗前台零 I/O 探活（/__dsh-pocket/pi
 test('bundle：链路看门狗随移动分包产物上线（防止改了源码忘了重建）', () => {
   assert.ok(bundle.includes('dsh-pocket: link watchdog'), 'client.mobile.js 必须包含链路看门狗');
   assert.ok(bundle.includes('noteProbe'), 'client.mobile.js 必须包含探活判定');
+  assert.ok(bundle.includes('noteResume'), 'client.mobile.js 必须包含恢复宽限接线');
+  assert.ok(bundle.includes('linkAuthLost'), 'client.mobile.js 必须包含 auth 终止态文案 key');
   assert.ok(bundle.includes('/__dsh-pocket/ping'), 'client.mobile.js 必须包含零 I/O ping 探针路径');
   assert.ok(bundle.includes('pocket.status'), 'client.mobile.js 保留状态兜底端点');
 });

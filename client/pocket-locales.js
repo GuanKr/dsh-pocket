@@ -216,6 +216,7 @@ export const zh = {
   // 移动端横幅与引导（mobile-apply 消费）
   'linkDown': '连接已断开，正在自动重连…',
   'linkBack': '已重新连接',
+  'linkAuthLost': '登录已失效，请重新扫码配对',
   'tipsTitle': '这是电脑上 DSH 的手机界面',
   'tipsBody': '与电脑实时同步，不是另一个应用。\n· 右滑（或点左上角）打开会话抽屉\n· 断线会自动重连，不用手动刷新\n· 字号、文件预览、右边栏都在设置页「手机访问」里',
   'tipsDismiss': '知道了',
@@ -437,6 +438,7 @@ export const en = {
   // Mobile link banner & onboarding tips (consumed by mobile-apply)
   'linkDown': 'Disconnected — reconnecting automatically…',
   'linkBack': 'Reconnected',
+  'linkAuthLost': 'Sign-in expired — rescan the pairing QR code',
   'tipsTitle': 'This is DSH from your computer, sized for the phone',
   'tipsBody': 'It syncs live with the desktop — not a separate app.\n· Swipe right (or tap the top-left corner) for the session drawer\n· A dropped connection reconnects by itself; no refresh needed\n· Font size, file preview, and right sidebar live in Settings → Phone access',
   'tipsDismiss': 'Got it',
