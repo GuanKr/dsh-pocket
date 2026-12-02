@@ -383,6 +383,8 @@ test('v4 TunnelSupervisor：指数退避自动重连恢复、401 致命鉴权秒
   assert.equal(isFatalTunnelError('ERR 401 Unauthorized: invalid tunnel token'), true);
   assert.equal(isFatalTunnelError('Provided Tunnel token is not valid.'), true);
   assert.equal(isFatalTunnelError('Incorrect Usage: flag provided but not defined'), true);
+  // 429 限流必须停止自动重连：按秒级退避继续请求会把 Cloudflare 的封禁时间越拖越长。
+  assert.equal(isFatalTunnelError('quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed'), true);
   assert.equal(isFatalTunnelError('quic connection lost: network unreachable'), false);
 
   const silentLog = { info() {}, log() {}, warn() {}, error() {} };

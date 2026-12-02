@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { writeFile, readFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startNamedTunnel, firstMeaningfulErrorLine, cloudflaredEnv } from '../lib/tunnel.mjs';
+import { startNamedTunnel, firstMeaningfulErrorLine, quickTunnelExitError, cloudflaredEnv } from '../lib/tunnel.mjs';
 
 async function makeFakeCloudflared() {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-pocket-fake-cf-'));
@@ -75,6 +75,33 @@ test('firstMeaningfulErrorLine: 运行期错误（403）仍取尾部', () => {
   const buf = 'INF Starting tunnel\nERR Failed to connect to origin: 403 Forbidden\nERR retrying';
   const r = firstMeaningfulErrorLine(buf);
   assert.ok(r.includes('403'), '应保留尾部含 403 的报错信息');
+});
+
+// cloudflared 的欢迎横幅单行就有 500+ 字符。旧实现先拼最后 4 行再 slice(0,500)，
+// 横幅会把真正的 429 挤出窗口，用户只看到 “Thank you for trying...”（实测复现）。
+const QUICK_BANNER = '2026-12-02T05:37:12Z INF Thank you for trying Cloudflare Tunnel. Doing so, without a Cloudflare account, is a quick way to experiment and try it out. However, be aware that these account-less Tunnels have no uptime guarantee, are subject to the Cloudflare Online Services Terms of Use (https://www.cloudflare.com/website-terms/), and Cloudflare reserves the right to investigate your use of Tunnels for violations of such terms. If you intend to use Tunnels in production you should use a pre-created named tunnel by following: https://developers.cloudflare.com/cloudflare-one/connections/connect-apps';
+const QUICK_429_BUF = `${QUICK_BANNER}\n2026-12-02T05:37:12Z INF Requesting new quick Tunnel on trycloudflare.com...\nquick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed\n`;
+
+test('firstMeaningfulErrorLine: 500+ 字符横幅不能把真正的 429 挤出窗口', () => {
+  const r = firstMeaningfulErrorLine(QUICK_429_BUF);
+  assert.ok(r.includes('429'), `应保留 429，实际：${r}`);
+  assert.ok(!r.includes('Thank you for trying'), '不应只回显欢迎横幅');
+  assert.ok(r.length <= 500, '仍遵守 500 字符上限');
+});
+
+test('quickTunnelExitError: 429 映射成限流提示（不再只显示 code=1 + 横幅）', () => {
+  const err = quickTunnelExitError(QUICK_429_BUF, 1);
+  assert.equal(err.code, 'QUICK_TUNNEL_RATE_LIMITED');
+  assert.match(err.message, /429/);
+  assert.match(err.message, /限流|rate-limiting/i);
+  assert.ok(err.message.includes('Tunnelstore'), '保留原始错误行便于排查');
+});
+
+test('quickTunnelExitError: 普通退出仍保留 code 与尾部错误', () => {
+  const err = quickTunnelExitError('ERR failed to connect to origin: connection refused', 1);
+  assert.equal(err.code, undefined);
+  assert.match(err.message, /code=1/);
+  assert.match(err.message, /connection refused/);
 });
 
 test('cloudflaredEnv：剥离所有代理变量，强制 cloudflared 直连边缘（防 error 1033）', () => {
