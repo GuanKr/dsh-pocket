@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/daha1216/dsh-pocket/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/daha1216/dsh-pocket?color=2563eb&label=release"></a>
   <a href="https://github.com/daha1216/dsh-pocket/actions/workflows/test.yml"><img alt="CI Tests" src="https://github.com/daha1216/dsh-pocket/actions/workflows/test.yml/badge.svg"></a>
-  <img alt="DSH Compatibility" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.0--rc.1%20%7C%200.2.2%2B-10b981">
+  <img alt="DSH Compatibility" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.3.0--rc.1-10b981">
   <a href="LICENSE"><img alt="License: GPL-2.0" src="https://img.shields.io/badge/license-GPL--2.0-red.svg"></a>
   <a href="https://github.com/daha1216/dsh-pocket/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/daha1216/dsh-pocket"></a>
   <a href="https://awesome-dsh-plugin.com/zh/"><img alt="Awesome DSH Plugin" src="https://awesome-dsh-plugin.com/badge.svg"></a>
@@ -62,7 +62,7 @@ DSH Pocket 就是为此设计的：**安装插件后，打开设置 →「手机
 
 ## 🚀 快速开始
 
-**前提**：电脑上已安装 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（要求 **DSH `0.2.0-rc.1` 及以上**，完整兼容 `0.2.0–0.2.2+` 双代宿主接口，Node.js `>= 22`）。
+**前提**：电脑上已安装 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（要求 **DSH `0.3.0-rc.1` 及以上**，Node.js `>= 22`）。
 
 ```sh
 # 若尚未全局安装 dsh CLI：
@@ -164,7 +164,7 @@ flowchart LR
 | 路径 | 职责说明 |
 | --- | --- |
 | `src/shared/protocol.ts` & `client/api.js` | 前后端共享 RPC 端点、DOM 属性/事件常量与状态脱敏契约 |
-| `lib/index.js` & `lib/web-rpc.js` | 插件主入口与 RPC 路由（兼容 DSH `0.2.0–0.2.2+` 双代认证与 `Peer` 准入机制） |
+| `lib/index.js` & `lib/web-rpc.js` | 插件主入口与 RPC 路由（适配 DSH `0.3.0-rc.1` 认证与 `Peer` 准入；保留旧宿主回退） |
 | `lib/auth/` | `pairing.mjs`（CSPRNG 单次配对票据）与 `device-store.mjs`（持久设备哈希存储与实时 Socket 追踪吊销） |
 | `lib/settings.mjs` | 内存快照 + 异步串行原子落盘（`tmp` + `rename` + `.bak`），零主线程阻塞 |
 | `lib/service.mjs` & `lib/preflight.mjs` | 代理生命周期、Named Tunnel Supervisor 指数退避自愈与熔断、TUN/端口偏移环境预检 |
