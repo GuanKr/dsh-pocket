@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/daha1216/dsh-pocket/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/daha1216/dsh-pocket?color=2563eb&label=release"></a>
   <a href="https://github.com/daha1216/dsh-pocket/actions/workflows/test.yml"><img alt="CI Tests" src="https://github.com/daha1216/dsh-pocket/actions/workflows/test.yml/badge.svg"></a>
-  <img alt="DSH Compatibility" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.3.0--rc.1-10b981">
+  <img alt="DSH Compatibility" src="https://img.shields.io/badge/DSH-0.3.x-10b981">
   <a href="LICENSE"><img alt="License: GPL-2.0" src="https://img.shields.io/badge/license-GPL--2.0-red.svg"></a>
   <a href="https://github.com/daha1216/dsh-pocket/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/daha1216/dsh-pocket"></a>
   <a href="https://awesome-dsh-plugin.com"><img alt="Awesome DSH Plugin" src="https://awesome-dsh-plugin.com/badge.svg"></a>
@@ -62,7 +62,7 @@ With DSH Pocket installed, open **Settings → Phone access**, point your phone 
 
 ## 🚀 Getting Started
 
-**Prerequisite**: [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) installed (**DSH `0.3.0-rc.1` or newer**, Node.js `>= 22`).
+**Prerequisite**: [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) installed (**DSH `^0.3.0-rc.1` (0.3.x)**, Node.js `>= 22`).
 
 ```sh
 # Install the dsh CLI globally if needed:
@@ -76,7 +76,7 @@ npm run build
 npm pack
 
 # 3. Install/update into your DSH profile
-dsh plugin --profile web add "file:$PWD/dsh-pocket-4.0.1-local.1.tgz" -w
+dsh plugin --profile web add "file:$PWD/dsh-pocket-$(node -p "require('./package.json').version").tgz" -w
 
 # 4. Start or restart dsh web
 dsh web
